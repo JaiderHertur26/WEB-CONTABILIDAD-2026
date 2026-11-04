@@ -1013,6 +1013,23 @@ const Transactions = () => {
             return;
         }
 
+        // Un comprobante emitido conserva siempre su serie y vigencia.
+        // Cambiar el tipo o el año sin reasignarlo fue la causa del salto E-0033 a E-0083.
+        if (editingTransaction?.voucherNumber) {
+            const originalSeries = getTransactionTypeAndPrefix(editingTransaction).prefix;
+            const requestedSeries = getTransactionTypeAndPrefix(transactionData).prefix;
+            const originalYear = String(editingTransaction.date || '').slice(0, 4);
+            const requestedYear = String(transactionData.date || '').slice(0, 4);
+            if (originalSeries !== requestedSeries || originalYear !== requestedYear) {
+                toast({
+                    variant: 'destructive',
+                    title: 'Numeración del comprobante protegida',
+                    description: 'No es posible cambiar el tipo de comprobante ni su año durante una edición. Registra la corrección como un nuevo movimiento trazable para evitar saltos y duplicados.'
+                });
+                return;
+            }
+        }
+
         const linkedFixedAsset = editingTransaction
             ? (fixedAssets || []).find(asset =>
                 String(asset.id || '') === String(editingTransaction.fixedAssetId || '') ||
@@ -1165,7 +1182,13 @@ const Transactions = () => {
             transactionId = editingTransaction.id;
             const assetId = linkedFixedAsset?.id || editingTransaction.fixedAssetId || (transactionData.isFixedAsset ? `asset-${transactionId}` : null);
             const preparedTransaction = prepareFixedAssetTransaction(transactionData, transactionId, assetId);
-            updatedTransactions = transactions.map(t => t.id === transactionId ? { ...t, ...preparedTransaction } : t);
+            updatedTransactions = transactions.map(t => t.id === transactionId ? {
+                ...t,
+                ...preparedTransaction,
+                // Nunca tomar número ni prefijo de un formulario editable.
+                voucherNumber: t.voucherNumber,
+                voucherPrefix: getTransactionTypeAndPrefix(t).prefix
+            } : t);
             
             const existingBillIndex = updatedBilling.findIndex(b => b.transactionId === transactionId);
             if (existingBillIndex !== -1) {
@@ -1189,6 +1212,7 @@ const Transactions = () => {
                 ...preparedTransaction,
                 id: transactionId,
                 voucherNumber,
+                voucherPrefix: computed.prefix,
                 company_id: activeCompany?.id,
                 companyId: activeCompany?.id
             };
