@@ -446,7 +446,7 @@ const InterestDialog = ({ open, onOpenChange, onSave, account, chartOfAccounts =
         onSave({ amount, date, linkedAccount });
     };
 
-    const incomeAccounts = [...(chartOfAccounts || [])].filter(a => a.number.startsWith('4')).sort((a, b) => a.number.localeCompare(b.number));
+    const incomeAccounts = [...(chartOfAccounts || [])].filter(a => !a.groupingOnly && /^4[12]/.test(a.number)).sort((a, b) => a.number.localeCompare(b.number));
 
     return (
         <Dialog open={open} onOpenChange={onOpenChange}>

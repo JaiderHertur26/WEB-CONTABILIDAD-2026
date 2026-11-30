@@ -98,6 +98,7 @@ const AccountSelector = ({ accounts, value, onChange, placeholder, prefixFilter 
         : (value && value.includes('|') ? value.split('|')[1] : value);
 
     const filteredAccounts = (accounts || []).filter(account => {
+    if(account.groupingOnly===true||String(account.number).startsWith("59"))return false;
         if (prefixFilter) {
             // Support single prefix or array of prefixes
             const prefixes = Array.isArray(prefixFilter) ? prefixFilter : [prefixFilter];

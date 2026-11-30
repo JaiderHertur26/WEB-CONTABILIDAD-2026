@@ -701,7 +701,7 @@ const AssetDialog = ({ open, onOpenChange, onSave, asset, fixedAssetAccounts, al
     }, [asset, open, currentDateKey, emptyAsset]);
 
     const leafAccountsByPrefix = (prefix) => {
-        const candidates = (allAccounts || []).filter(account => String(account.number || '').startsWith(prefix));
+        const candidates = (allAccounts || []).filter(account => !account.groupingOnly && String(account.number || '').startsWith(prefix));
         return candidates.filter(account => {
             const code = String(account.number || '');
             return !candidates.some(other => {

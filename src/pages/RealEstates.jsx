@@ -492,6 +492,7 @@ const EstateDialog = ({open,onOpenChange,onSave,estate,accounts,estateAccounts,c
     const depAccum=[...leafByPrefix('1592')];
     const depExpense=[...leafByPrefix('5160')];
     const counterpartCandidates = (accounts || []).filter(account => {
+        if(account.groupingOnly||String(account.number).startsWith('59'))return false;
         const code = String(account.number || '');
         return code.startsWith('11') || code.startsWith('2') || code.startsWith('3') || code.startsWith('4');
     });

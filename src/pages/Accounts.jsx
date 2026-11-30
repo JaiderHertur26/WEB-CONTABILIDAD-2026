@@ -1,3 +1,4 @@
+import { validAccountCode, parentsOf, missingParents, displayAccountName, financialKind, normalNature, accountUsage } from '@/lib/accountCatalogIntegrity';
 import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { Helmet } from 'react-helmet';
 import { motion } from 'framer-motion';
@@ -79,7 +80,7 @@ const Accounts = () => {
     result.sort((a, b) => a.number.localeCompare(b.number));
     if (searchTerm) {
       const lowerTerm = searchTerm.toLowerCase();
-      result = result.filter(a => a.name.toLowerCase().includes(lowerTerm) || a.number.includes(lowerTerm));
+      result = result.filter(a => (a.name.toLowerCase().includes(lowerTerm) || displayAccountName(a).toLowerCase().includes(lowerTerm)) || a.number.includes(lowerTerm));
     }
     return result;
   }, [accounts, searchTerm]);
@@ -119,6 +120,9 @@ const Accounts = () => {
     if (!code) return false;
 
     const transactionUsage = (transactions || []).some(t =>
+      String(t?.category||'').trim()===String(account.name||'').trim() ||
+      String(t?._accountNumber||'').trim()===code ||
+      (t?.allocations||[]).some(line=>String(line?.category||'').trim()===String(account.name||'').trim()) ||
       String(t?.debitAccount?.code || '').trim() === code ||
       String(t?.creditAccount?.code || '').trim() === code ||
       (Array.isArray(t?.allocations) && t.allocations.some(line =>
@@ -137,7 +141,7 @@ const Accounts = () => {
     if (!canEdit && editingAccount) return;
 
     const len = accountData.number.length;
-    if (!HIERARCHY_LEVELS.includes(len)) {
+    if (!validAccountCode(accountData.number) || !String(accountData.name||'').trim()) {
        toast({ variant: "destructive", title: "Código inválido", description: `Longitud (${len}) no válida.` });
        return;
     }
@@ -161,6 +165,10 @@ const Accounts = () => {
       return;
     }
 
+    const changedCode=!editingAccount||editingAccount.number!==accountData.number;
+    if(changedCode && parentsOf(accountData.number).some(code=>!accounts.some(a=>a.number===code&&a.id!==accountData.id))){toast({variant:'destructive',title:'Jerarquía incompleta',description:'Crea primero los niveles superiores de la cuenta.'});return;}
+    if(editingAccount&&accountHasHistory(editingAccount)&&editingAccount.name!==accountData.name){toast({variant:'destructive',title:'Nombre vinculado a comprobantes',description:'Conserva el nombre original para no romper los vínculos contables.'});return;}
+    if(editingAccount&&changedCode&&accounts.some(a=>a.number!==editingAccount.number&&a.number.startsWith(editingAccount.number))){toast({variant:'destructive',title:'Cuenta superior protegida',description:'No se puede cambiar el código de una cuenta con subcuentas.'});return;}
     let updatedAccounts;
     if (editingAccount) {
       updatedAccounts = accounts.map(a => a.id === editingAccount.id ? accountData : a);
@@ -224,6 +232,10 @@ const Accounts = () => {
       return {
         Código: String(c.number),
         Nombre: c.name,
+        Presentacion:displayAccountName(c),
+        Naturaleza:normalNature(c.number),
+        Clasificacion:financialKind(c.number),
+        Uso:accountUsage(c,accounts),
         Nivel: levelInfo.label,
         __style: levelInfo.label === 'Clase' ? 'section' : (levelInfo.label === 'Grupo' ? 'subtotal' : '')
       };
@@ -239,7 +251,8 @@ const Accounts = () => {
       columns: [
         { key: 'Código', label: 'CÓDIGO PUC', width: 18, type: 'text' },
         { key: 'Nombre', label: 'NOMBRE DE LA CUENTA', width: 54, type: 'text' },
-        { key: 'Nivel', label: 'NIVEL', width: 16, type: 'text' }
+        { key: 'Nivel', label: 'NIVEL', width: 16, type: 'text' },
+        {key:'Presentacion',label:'DENOMINACIÓN ACLARADA',width:54,type:'text'},{key:'Naturaleza',label:'NATURALEZA HABITUAL',width:24,type:'text'},{key:'Clasificacion',label:'CLASIFICACIÓN',width:28,type:'text'},{key:'Uso',label:'USO',width:28,type:'text'}
       ],
       rows,
       notes: [
@@ -315,7 +328,7 @@ const Accounts = () => {
           .replace(/\.0+$/, '');
 
         const cleanName = (value) => String(value ?? '').trim().replace(/\s+/g, ' ');
-        const validCode = (code) => /^\d{1,14}$/.test(code);
+        const validCode = validAccountCode;
 
         const existingByCode = new Map((accounts || []).map(account => [String(account.number).trim(), account]));
         const importedByCode = new Map();
@@ -361,6 +374,7 @@ const Accounts = () => {
           const merged = [...(accounts || []), ...newAccounts].sort((a, b) =>
             String(a.number).localeCompare(String(b.number), 'es', { numeric: false, sensitivity: 'base' })
           );
+          if(missingParents(merged).length){toast({variant:'destructive',title:'Importación detenida',description:'Faltan niveles superiores: '+missingParents(merged).join(', ')});return;}
           saveAccounts(merged);
         }
 
@@ -413,7 +427,7 @@ const Accounts = () => {
           badges={isReadOnly ? <span className="rounded-full border border-amber-300/20 bg-amber-300/10 px-3 py-1 text-[10px] font-extrabold uppercase tracking-[0.14em] text-amber-100">Solo lectura</span> : null}
           metrics={[
             { label: 'Cuentas', value: (accounts || []).length },
-            { label: 'Visibles', value: displayRows.length },
+            { label: 'Niveles faltantes', value: missingParents(accounts||[]).length },
             { label: 'Clases PUC', value: (accounts || []).filter(account => String(account.number || '').length === 1).length },
           ]}
           actions={
@@ -461,7 +475,7 @@ const Accounts = () => {
                                         <span className={cn("font-mono text-sm", textClass)}>{row.number}</span>
                                         <span className="px-2 py-0.5 rounded-full text-[10px] bg-slate-100 text-slate-500 font-medium uppercase border border-slate-200">{label}</span>
                                     </div>
-                                    <div className={cn("mt-1 flex items-center gap-2 text-sm", textClass)}>{icon}<span className="break-words">{row.name}</span></div>
+                                    <div className={cn("mt-1 flex items-center gap-2 text-sm", textClass)}>{icon}<span className="break-words">{displayAccountName(row)}<small className="block text-slate-500">{financialKind(row.number)} · {normalNature(row.number)} · {accountUsage(row,accounts)}</small></span></div>
                                 </div>
                                 {(canEdit || canDelete) && (
                                     <div className="flex shrink-0">
@@ -506,7 +520,7 @@ const Accounts = () => {
                                    {row.hasChildren ? <button onClick={() => toggleExpand(row.number)} className="p-2 md:p-0.5 rounded hover:bg-slate-200 text-slate-400">{row.isExpanded ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}</button> : <span className="w-5" />}
                                    <span className={cn("font-mono", textClass)}>{row.number}</span>
                                </div>
-                               <div className="col-span-3 sm:col-span-6 flex items-center gap-2 overflow-hidden">{icon}<span className={cn("truncate", textClass)}>{row.name}</span></div>
+                               <div className="col-span-3 sm:col-span-6 flex items-center gap-2 overflow-hidden">{icon}<div className="min-w-0"><span className={cn("block truncate", textClass)}>{displayAccountName(row)}</span><span className="text-xs text-slate-500">{financialKind(row.number)} · {normalNature(row.number)} · {accountUsage(row,accounts)}</span></div></div>
                                <div className="col-span-3 sm:col-span-2 flex items-center justify-end gap-3">
                                    <span className="hidden sm:inline-block px-2 py-0.5 rounded-full text-[10px] bg-slate-100 text-slate-500 font-medium uppercase border border-slate-200">{label}</span>
                                    <div className="flex opacity-100 md:opacity-0 md:group-hover:opacity-100 transition-opacity">

@@ -17,7 +17,7 @@ export const isFixedAssetAccount = account => {
 };
 
 export const getFixedAssetAccounts = accounts => {
-    const candidates = (accounts || []).filter(isFixedAssetAccount);
+    const candidates = (accounts || []).filter(a=>!a.groupingOnly&&isFixedAssetAccount(a));
     return candidates
         .filter(account => {
             const code = String(account?.number || '');

@@ -27,6 +27,7 @@ const AccountSelector = ({ accounts, value, onChange, placeholder, borderColorCl
   
   const selectedAccount = accounts.find(a => a.name === value);
   const filteredAccounts = accounts.filter(account => {
+    if(account.groupingOnly===true||String(account.number).startsWith("59"))return false;
     if (!searchQuery) return true;
     const search = searchQuery.toLowerCase();
     return (String(account.number).toLowerCase().includes(search) || String(account.name).toLowerCase().includes(search));

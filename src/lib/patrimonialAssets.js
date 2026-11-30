@@ -28,7 +28,7 @@ export const inferPatrimonialAssetType = asset => {
 };
 
 const leafAccounts = (accounts, predicate) => {
-    const candidates = (accounts || []).filter(predicate);
+    const candidates = (accounts || []).filter(a=>!a.groupingOnly&&predicate(a));
     return candidates
         .filter(account => {
             const code = String(account?.number || '');

@@ -55,6 +55,7 @@ const AccountSelector = ({ accounts, value, onChange, disabled, placeholder }) =
     const selectedAccount = accounts.find(a => a.name === value);
 
     const filteredAccounts = accounts.filter(account => {
+    if(account.groupingOnly===true||String(account.number).startsWith("59"))return false;
         if (!searchQuery) return true;
         const search = searchQuery.toLowerCase();
         return (account.number.toLowerCase().includes(search) || account.name.toLowerCase().includes(search));
@@ -939,7 +940,7 @@ const PayableDialog = ({ open, onOpenChange, onSave, payable, accounts, contacts
     }, [payable, open]);
 
     const expenseAccounts = Array.isArray(accounts)
-        ? accounts.filter(a => a && a.number && String(a.number).startsWith('5')).sort((a,b)=>(a.name || '').localeCompare(b.name || ''))
+        ? accounts.filter(a => a && !a.groupingOnly && /^5[123]/.test(String(a.number))).sort((a,b)=>(a.name || '').localeCompare(b.name || ''))
         : [];
 
     const handleContactChange = contactId => {

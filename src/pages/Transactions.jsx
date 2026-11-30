@@ -4634,7 +4634,7 @@ const AutoBillingConfigDialog = ({ open, onOpenChange, accounts, autoBillingCate
         }
     }, [open, autoBillingCategories, accounts]);
 
-    const expenseAccounts = (accounts || []).filter(a => String(a.number).startsWith('5')).sort((a, b) => String(a.number).localeCompare(String(b.number)));
+    const expenseAccounts = (accounts || []).filter(a => !a.groupingOnly && /^5[123]/.test(String(a.number))).sort((a, b) => String(a.number).localeCompare(String(b.number)));
 
     const toggleAccount = (accName) => {
         setSelected(prev => prev.includes(accName) ? prev.filter(x => x !== accName) : [...prev, accName]);

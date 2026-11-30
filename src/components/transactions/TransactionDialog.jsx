@@ -1,3 +1,4 @@
+import { isPostingAccount, displayAccountName } from '@/lib/accountCatalogIntegrity';
 import React, { useState, useEffect } from 'react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogClose } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
@@ -32,11 +33,12 @@ const Highlight = ({ text, highlight }) => {
 };
 
 // Enhanced Account Selector Component
-const AccountSelector = ({ accounts, value, onChange, disabled }) => {
+const AccountSelector = ({ accounts, value, accountNumber, onChange, disabled }) => {
   const [open, setOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
-  const selectedAccount = accounts.find(a => a.name === value);
+  const selectedAccount = accounts.find(a => accountNumber&&a.number===accountNumber) || accounts.find(a => a.name === value);
   const filteredAccounts = accounts.filter(account => {
+    if(!isPostingAccount(account))return false;
     if (!searchQuery) return true;
     const search = searchQuery.toLowerCase();
     return (account.number.toLowerCase().includes(search) || account.name.toLowerCase().includes(search));
@@ -61,10 +63,10 @@ const AccountSelector = ({ accounts, value, onChange, disabled }) => {
             {filteredAccounts.length === 0 && (<div className="py-6 text-center text-sm text-slate-500">No se encontró la cuenta "{searchQuery}"</div>)}
             <CommandGroup>
               {filteredAccounts.map((account) => (
-                <CommandItem key={account.id || account.number} value={account.name} onSelect={() => { onChange(account.name); setOpen(false); setSearchQuery(""); }} className="cursor-pointer hover:bg-slate-100 aria-selected:bg-slate-100">
-                  <Check className={cn("mr-2 h-4 w-4 text-blue-600 flex-shrink-0", value === account.name ? "opacity-100" : "opacity-0")} />
+                <CommandItem key={account.id || account.number} value={account.number} onSelect={() => { onChange(account); setOpen(false); setSearchQuery(""); }} className="cursor-pointer hover:bg-slate-100 aria-selected:bg-slate-100">
+                  <Check className={cn("mr-2 h-4 w-4 text-blue-600 flex-shrink-0", selectedAccount?.number === account.number ? "opacity-100" : "opacity-0")} />
                   <div className="flex flex-col w-full min-w-0">
-                    <div className="font-medium text-sm text-slate-900 truncate"><Highlight text={account.name} highlight={searchQuery} /></div>
+                    <div className="font-medium text-sm text-slate-900 truncate"><Highlight text={displayAccountName(account)} highlight={searchQuery} /></div>
                     <div className="text-xs text-slate-500 font-mono truncate"><Highlight text={account.number} highlight={searchQuery} /></div>
                   </div>
                 </CommandItem>
@@ -317,7 +319,8 @@ const TransactionDialog = ({ open, onOpenChange, transaction, onSave }) => {
     if (isReadOnly) return;
 
     const normalizedAllocations = (formData.allocations || []).map((line, index) => {
-      const account = (accounts || []).find(a => a.name === line.category);
+      const candidates=(accounts||[]).filter(a=>isPostingAccount(a)&&a.name===line.category);
+      const account = candidates.find(a=>a.number===line.accountNumber) || (candidates.length===1?candidates[0]:null);
       const isAssetDebitLine = formData.isFixedAsset && formData.type === 'expense' && index === 0;
       return {
         id: line.id || `allocation-${index + 1}`,
@@ -329,7 +332,7 @@ const TransactionDialog = ({ open, onOpenChange, transaction, onSave }) => {
 
     if (
       normalizedAllocations.length === 0 ||
-      normalizedAllocations.some(line => !line.category || line.amount <= 0)
+      normalizedAllocations.some(line => !line.category || !line.accountNumber || line.amount <= 0)
     ) {
       toast({ variant: "destructive", title: "Distribución incompleta", description: "Cada línea debe tener una cuenta contable y un valor mayor que cero." });
       return;
@@ -511,7 +514,8 @@ const TransactionDialog = ({ open, onOpenChange, transaction, onSave }) => {
                     <AccountSelector
                       accounts={sortedAccounts}
                       value={line.category}
-                      onChange={(val) => updateAllocation(index, 'category', val)}
+                      accountNumber={line.accountNumber}
+                      onChange={(account) => setFormData(prev=>({...prev,allocations:prev.allocations.map((item,i)=>i===index?{...item,category:account.name,accountNumber:account.number}:item)}))}
                       disabled={isReadOnly || (formData.isFixedAsset && formData.type === 'expense')}
                     />
                   </div>

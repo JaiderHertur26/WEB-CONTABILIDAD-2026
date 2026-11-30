@@ -54,6 +54,7 @@ const AccountSelector = ({ accounts, value, onChange, disabled, placeholder }) =
   const selectedAccount = accounts.find(a => a.name === value);
   
   const filteredAccounts = accounts.filter(account => {
+    if(account.groupingOnly===true||String(account.number).startsWith("59"))return false;
     if (!searchQuery) return true;
     const search = searchQuery.toLowerCase();
     return (account.number.toLowerCase().includes(search) || account.name.toLowerCase().includes(search));
@@ -813,7 +814,7 @@ const ReceivableDialog = ({ open, onOpenChange, onSave, receivable, accounts, co
     }, [receivable, open]);
 
     const incomeAccounts = Array.isArray(accounts)
-        ? accounts.filter(a => a && a.number && String(a.number).startsWith('4')).sort((a,b) => (a.name || '').localeCompare(b.name || ''))
+        ? accounts.filter(a => a && !a.groupingOnly && /^4[12]/.test(String(a.number))).sort((a,b) => (a.name || '').localeCompare(b.name || ''))
         : [];
 
     const handleContactChange = contactId => {

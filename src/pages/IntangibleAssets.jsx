@@ -478,7 +478,7 @@ const IntangibleDialog = ({ open, onOpenChange, asset, accounts, intangibleAccou
     }, [asset, open, currentDate]);
 
     const leafByPrefix = prefix => {
-        const candidates = (accounts || []).filter(account => String(account.number || '').startsWith(prefix));
+        const candidates = (accounts || []).filter(account => !account.groupingOnly && String(account.number || '').startsWith(prefix));
         return candidates.filter(account => {
             const code = String(account.number || '');
             return !candidates.some(other => {
@@ -490,6 +490,7 @@ const IntangibleDialog = ({ open, onOpenChange, asset, accounts, intangibleAccou
     const accumulatedAccounts = [...leafByPrefix('1698'), ...leafByPrefix('169')].filter((account, index, arr) => arr.findIndex(x => x.number === account.number) === index);
     const expenseAccounts = [...leafByPrefix('5165'), ...leafByPrefix('5265')].filter((account, index, arr) => arr.findIndex(x => x.number === account.number) === index);
     const counterpartCandidates = (accounts || []).filter(account => {
+        if(account.groupingOnly||String(account.number).startsWith('59'))return false;
         const code = String(account.number || '');
         return code.startsWith('11') || code.startsWith('2') || code.startsWith('3') || code.startsWith('4');
     });
