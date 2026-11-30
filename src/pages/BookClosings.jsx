@@ -214,7 +214,9 @@ const BookClosings = () => {
         const expenseMap=Object.fromEntries(['operatingExpense','nonOperatingExpense','unclassifiedExpense'].flatMap(k=>classified.rows[k].map(row=>[closingAccountDisplay(row.code,row.name),row.amount])));
         const activeMonthlySummary=(historical?historyMonths:summarizeMonthlyResults(allRelevant,resolver)).map(m=>({mes:months[Number(m.month.slice(5))-1].toUpperCase()+' '+m.month.slice(0,4)+(m.origin==='Histórico documentado'?' (histórico)':''),ingresos:m.income,gastos:m.expense,utilidad:m.net}));
         const coverage=assessCoverage({start:format(start,'yyyy-MM-dd'),end:format(end,'yyyy-MM-dd'),openings:[...(initialBalance||[]),...(bankAccounts||[])].filter(isRelevantCompany),transactions:allRelevant,requireFullMonths:activeTab==='year'||activeTab==='month'});
-        const controlNotes=[...(historical?['Incluye información histórica documentada hasta '+history.end+'. El detalle de comprobantes y el flujo corresponden exclusivamente a los movimientos registrados desde '+historical.detailedStart+'.',...historical.issues]:coverage.issues),...(historyError?[historyError]:[]),...(classified.issues.length?['Existen '+classified.issues.length+' movimientos pendientes de revisión contable.']:[])];
+        const scopeNotes=historical?['Estado de resultados: histórico documentado hasta '+history.end+' y comprobantes desde '+historical.detailedStart+'. El flujo y los comprobantes muestran la administración actual.']:[];
+        const controlNotes=[...(historical?historical.coverageIssues:coverage.issues),...(historyError?[historyError]:[]),...(classified.issues.length?['Existen '+classified.issues.length+' movimientos pendientes de revisión contable.']:[])];
+        const detailNotes=(classified.detailNotes||[]).map(n=>n.category+' — '+n.amount.toLocaleString('es-CO',{style:'currency',currency:'COP'})+': clasificado en su grupo financiero; el auxiliar exacto no consta en el comprobante.');
         const reviewLabel=controlNotes.length?'BORRADOR - COBERTURA O CLASIFICACIÓN PENDIENTE':'INFORMATIVO - SUJETO A REVISIÓN CONTABLE';
 
         // 2. CLASIFICACIÓN DEL ESTADO DE RESULTADOS (P&L) Y CONCILIACIONES
@@ -477,7 +479,7 @@ const BookClosings = () => {
 
         setReport({
             period: { start, end },
-            classified, coverage, controlNotes, reviewLabel, reportTab:activeTab, bookNet:bookClassification.net, historicalIncluded:!!historical,
+            classified, coverage, controlNotes, scopeNotes, detailNotes, reviewLabel, reportTab:activeTab, bookNet:bookClassification.net, historicalIncluded:!!historical,
             totalIncome,
             totalExpense,
             balance: accountingBalance,
@@ -781,7 +783,7 @@ const BookClosings = () => {
             </head>
             <body>
                 <p style="font-size:11px;text-align:center;font-weight:bold;">${report.reviewLabel}</p>
-                ${report.controlNotes.map(note=>`<p style="font-size:10px;">${note}</p>`).join('')}
+                ${[...(report.scopeNotes||[]),...(report.detailNotes||[]),...report.controlNotes].map(note=>`<p style="font-size:10px;">${note}</p>`).join('')}
                 ${classificationSummaryHtml(report)}
                 <div class="header">
                     <h1>${activeCompany?.name || 'ENTIDAD NO IDENTIFICADA'}</h1>
@@ -1378,7 +1380,7 @@ const BookClosings = () => {
             </head>
             <body>
                 <p style="font-size:11px;text-align:center;font-weight:bold;">${report.reviewLabel}</p>
-                ${report.controlNotes.map(note=>`<p style="font-size:10px;">${note}</p>`).join('')}
+                ${[...(report.scopeNotes||[]),...(report.detailNotes||[]),...report.controlNotes].map(note=>`<p style="font-size:10px;">${note}</p>`).join('')}
                 ${classificationSummaryHtml(report)}
                 <div class="header">
                     <h1>${activeCompany?.name || 'PARROQUIA SANTA CRUZ'}</h1>
@@ -1807,6 +1809,8 @@ const months = [
                             <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
                                 {Object.entries({operatingIncome:'Ingresos operacionales',operatingExpense:'Egresos operacionales',nonOperatingIncome:'Ingresos no operacionales',nonOperatingExpense:'Egresos no operacionales'}).map(([key,label])=><div key={key} className="rounded-lg bg-slate-50 p-3"><p className="text-xs text-slate-600">{label}</p><p className="font-mono font-semibold">{report.classified.totals[key].toLocaleString('es-CO',{style:'currency',currency:'COP'})}</p></div>)}
                             </div>
+                            {report.scopeNotes?.map((note,i)=><p key={'scope'+i} className="mt-2 text-sm text-slate-600">{note}</p>)}
+                            {report.detailNotes?.length>0&&<details className="mt-2 text-sm text-slate-600"><summary>Detalle de cuentas auxiliares ({report.detailNotes.length})</summary>{report.detailNotes.map((note,i)=><p key={i}>{note}</p>)}</details>}
                             {report.controlNotes.map((note,i)=><p key={i} className="mt-2 text-sm text-amber-800">{note}</p>)}
                         </div>
                         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-6">

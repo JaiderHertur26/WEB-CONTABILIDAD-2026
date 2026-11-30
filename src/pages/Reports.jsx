@@ -210,7 +210,8 @@ const Reports = () => {
     const netProfit = classified.net;
     const summaryData = { totalIncome, totalExpenses, netProfit, profitMargin: totalIncome > 0 ? ((netProfit/totalIncome)*100).toFixed(2) : 0 };
     const coverage = assessCoverage({start:startDate,end:effectiveEndDate,openings:[...fInitialBalance,...fBankAccounts],transactions:pnlTransactions});
-    if(historical){coverage.issues=['Estado de resultados integra el histórico documentado hasta '+history.end+'. Caja y bancos conservan los saldos recibidos y los movimientos desde '+cashFlowStart+'.',...historical.issues];coverage.valid=false;}else if(historyError){coverage.issues.push(historyError);coverage.valid=false;}
+    const scopeNote=historical?'Estado de resultados con histórico documentado hasta '+history.end+'. Caja y bancos: movimientos desde '+cashFlowStart+'.':'';
+    if(historical){coverage.issues=historical.coverageIssues;coverage.valid=!coverage.issues.length;}else if(historyError){coverage.issues.push(historyError);coverage.valid=false;}
     const section = (title, key, sign) => [
         {item:title,isBold:true},
         ...classified.rows[key].filter(r=>Math.abs(r.amount)>=0.005).map(r=>({item:'  '+accountDisplay(r.code,r.name),amount:sign*r.amount})),
@@ -226,7 +227,7 @@ const Reports = () => {
         ...(classified.rows.unclassifiedExpense.length ? section('GASTOS PENDIENTES DE CLASIFICACIÓN','unclassifiedExpense',-1) : []),
         {item:'RESULTADO NETO DEL PERÍODO',amount:netProfit,isBold:true,isTotal:true},
     ];
-    const controls = {classification:classified,coverage,historical:!!historical,cashFlowStart};
+    const controls = {classification:classified,coverage,historical:!!historical,cashFlowStart,scopeNote};
 
     const isAccountMatch = (targetId, accountIdOrString) => {
         if (!accountIdOrString) return false;
@@ -582,6 +583,7 @@ const Reports = () => {
                   'Cifras expresadas en pesos colombianos (COP).',
                   'Los fondos de terceros y traslados internos no forman parte del resultado operacional.',
                   'Documento para revisión del contador.',
+                  ...(reportData.controls?.scopeNote ? [reportData.controls.scopeNote] : []),
                   ...(reportData.controls?.coverage.issues || []),
                   ...(reportData.controls?.classification.issues.length ? ['BORRADOR: existen movimientos pendientes de clasificación.'] : [])
               ]
@@ -736,7 +738,7 @@ const Reports = () => {
               <head><title>Reporte_${printType}</title>${styles}</head>
               <body>
                   ${content}
-                  <p style="font-size:11px;">Documento sujeto a revisión del contador. ${reportData.controls && (!reportData.controls.coverage.valid || reportData.controls.classification.issues.length) ? 'BORRADOR: cobertura o clasificación pendiente de verificar.' : ''} El patrimonio requiere conciliación independiente con los libros y el registro patrimonial.</p>
+                  <p style="font-size:11px;">Documento sujeto a revisión del contador. ${reportData.controls?.scopeNote||''} ${reportData.controls && (!reportData.controls.coverage.valid || reportData.controls.classification.issues.length) ? 'BORRADOR: cobertura o clasificación pendiente de verificar.' : ''} El patrimonio requiere conciliación independiente con los libros y el registro patrimonial.</p>
                   <div class="signatures">
                       <div class="sig-box">
                           <div class="sig-line"></div>
@@ -799,6 +801,7 @@ const Reports = () => {
               notes: [
                   'Cifras expresadas en pesos colombianos (COP).',
                   'BORRADOR: patrimonio calculado por diferencia; requiere conciliación independiente con libros y soportes.',
+                  ...(reportData.controls?.scopeNote ? [reportData.controls.scopeNote] : []),
                   ...(reportData.controls?.coverage.issues || []),
                   'La línea “Total Caja, Bancos y Aportes” corresponde al subtotal de disponibilidades e inversiones registradas.'
               ]
@@ -848,6 +851,7 @@ const Reports = () => {
                   'El flujo refleja movimientos reales de Caja y Bancos; traslados internos se presentan sin duplicar el efectivo.',
                   'Los recursos de terceros pueden entrar y salir por Caja sin afectar la utilidad operacional.',
                   'Documento para revisión; la conciliación interna no sustituye la conciliación contra extractos bancarios.',
+                  ...(reportData.controls?.scopeNote ? [reportData.controls.scopeNote] : []),
                   ...(reportData.controls?.coverage.issues || [])
               ]
           });
@@ -887,6 +891,8 @@ const Reports = () => {
             return <div key={key} className="rounded-xl bg-slate-50 p-3"><p className="text-xs font-semibold text-slate-600">{label}</p><p className="mt-2 font-mono text-lg font-bold text-slate-900">{value.toLocaleString('es-CO',{style:'currency',currency:'COP'})}</p><p className="mt-1 text-xs text-slate-600">{canAverage ? 'Promedio mensual: '+(value/reportData.controls.coverage.months).toLocaleString('es-CO',{style:'currency',currency:'COP'}) : 'Promedio pendiente de verificación'}</p></div>;
           })}
           </div>
+          {reportData.controls.scopeNote&&<p className="mt-3 text-sm text-slate-600">{reportData.controls.scopeNote}</p>}
+          {reportData.controls.classification.detailNotes?.length>0&&<details className="mt-3 text-sm text-slate-600"><summary>Detalle de auxiliares contables ({reportData.controls.classification.detailNotes.length})</summary>{reportData.controls.classification.detailNotes.map((n,i)=><p key={i}>{n.category} · {n.amount.toLocaleString('es-CO',{style:'currency',currency:'COP'})} · {n.reason}. Cuentas posibles: {n.candidateCodes.join(', ')}</p>)}</details>}
           <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950">
             <p className="font-semibold">Revisión requerida antes de certificar</p>
             <p>Contrastar patrimonio con los libros y el inventario recibido; el balance calculado por diferencia no es una conciliación independiente.</p>

@@ -36,7 +36,18 @@ export function resolveReportingAccount(accounts=[],tx={}) {
   if(codes.length===1)return byName.find(a=>String(a.number||'').trim()===codes[0]);
   if(codes.length>1){
     const groups=[...new Set(codes.map(classifyResultAccount))];
-    if(groups.length===1&&groups[0])return {number:codes[0].slice(0,2),name:tx.category,reviewReason:'Categoría con varias cuentas del mismo grupo; auxiliar pendiente de precisar',candidateCodes:codes};
+    if(groups.length===1&&groups[0]){
+      // An exact category plus a matching saved code is sufficient evidence.
+      if(codes.includes(legacy))return byName.find(a=>String(a.number||'').trim()===legacy);
+      // A parent and its descendants represent one account hierarchy, not conflicting categories.
+      const ancestor=codes.find(code=>codes.every(other=>other.startsWith(code)));
+      if(ancestor)return byName.find(a=>String(a.number||'').trim()===ancestor);
+      // Distinct subaccounts agree at financial-report level. Retain the unresolved detail
+      // as a separate disclosure; never choose a specific auxiliary without evidence.
+      let prefix=codes[0];while(prefix&&!codes.every(code=>code.startsWith(prefix)))prefix=prefix.slice(0,-1);
+      if(!classifyResultAccount(prefix))return {number:codes[0].slice(0,2),name:tx.category,reviewReason:'Cuentas de ramas diferentes; requiere revisión del grupo',candidateCodes:codes};
+      return {number:prefix,name:tx.category,detailReason:'Clasificado en el grupo contable común; auxiliar no determinado en el comprobante original',candidateCodes:codes};
+    }
     return null;
   }
   // No inferimos una cuenta de resultados a partir de un código auxiliar heredado.
@@ -47,6 +58,7 @@ export function resolveReportingAccount(accounts=[],tx={}) {
 export function summarizeResults(transactions, resolveAccount) {
   const buckets = Object.fromEntries(['operatingIncome','nonOperatingIncome','operatingExpense','nonOperatingExpense','unclassifiedIncome','unclassifiedExpense'].map(k => [k, new Map()]));
   const issues = [];
+  const detailNotes = [];
   const post = (code, name, debit, credit, tx) => {
     const c = String(code ?? '').trim();
     if (!/^[4567]/.test(c)) return;
@@ -83,6 +95,7 @@ export function summarizeResults(transactions, resolveAccount) {
         }
         continue;
       }
+      if(account.detailReason)detailNotes.push({id:tx.id,reason:account.detailReason,category:tx.category,amount,candidateCodes:account.candidateCodes});
       if(account.reviewReason)issues.push({id:tx.id,reason:account.reviewReason,category:tx.category,amount,candidateCodes:account.candidateCodes});
       const c = String(account.number);
       if (!/^[4567]/.test(c)) continue;
@@ -95,7 +108,7 @@ export function summarizeResults(transactions, resolveAccount) {
   }
   const rows = Object.fromEntries(Object.entries(buckets).map(([k,v]) => [k,[...v.values()].sort((a,b)=>a.code.localeCompare(b.code))]));
   const totals = Object.fromEntries(Object.entries(rows).map(([k,v]) => [k,money(v.reduce((s,r)=>s+r.amount,0))]));
-  return {rows,totals,issues,net:money(totals.operatingIncome+totals.nonOperatingIncome+totals.unclassifiedIncome-totals.operatingExpense-totals.nonOperatingExpense-totals.unclassifiedExpense)};
+  return {rows,totals,issues,detailNotes,net:money(totals.operatingIncome+totals.nonOperatingIncome+totals.unclassifiedIncome-totals.operatingExpense-totals.nonOperatingExpense-totals.unclassifiedExpense)};
 }
 export function assessCoverage({start,end,openings=[],transactions=[],requireFullMonths=true}) {
   if (!validDate(start)||!validDate(end)||start>end) return {valid:false,months:0,issues:['Rango de fechas inválido.']};

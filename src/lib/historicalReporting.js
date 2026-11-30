@@ -30,7 +30,7 @@ export function previewHistoricalConsolidation({statement,companyNit,start,end,t
   const {income,expense}=resultTotals(totals);
   const historicalNet=(cents(h.totals.operatingIncome)+cents(h.totals.nonOperatingIncome)-cents(h.totals.operatingExpense)-cents(h.totals.nonOperatingExpense))/100;
   const coverage=end===h.end?{issues:[],months:0}:assessCoverage({start:detailedStart,end,transactions:relevant});
-  return {totals,income,expense,net:(cents(income)-cents(expense))/100,historicalNet,detailedStart,detailed,issues:[...(h.periodConfirmed?[]:['Alcance acumulado del corte histórico pendiente de confirmar.']),...coverage.issues,...(detailed.issues.length?['Hay movimientos posteriores pendientes de clasificación.']:[])],draft:true};
+  return {totals,income,expense,net:(cents(income)-cents(expense))/100,historicalNet,detailedStart,detailed,coverageIssues:[...(h.periodConfirmed?[]:['Alcance acumulado del corte histórico pendiente de confirmar.']),...coverage.issues],issues:[...(h.periodConfirmed?[]:['Alcance acumulado del corte histórico pendiente de confirmar.']),...coverage.issues,...(detailed.issues.length?['Hay '+detailed.issues.length+' movimientos posteriores pendientes de clasificación.']:[])],draft:true};
 }
 
 export function validateHistoricalMonths(h){
@@ -69,5 +69,5 @@ export function consolidatedClassification(h,detailed){
     totals[k]=(cents(h.totals[k])+cents(detailed.totals[k]))/100;
   }
   const {income,expense}=resultTotals(totals);
-  return {rows,totals,net:(cents(income)-cents(expense))/100,issues:detailed.issues};
+  return {rows,totals,net:(cents(income)-cents(expense))/100,issues:detailed.issues,detailNotes:detailed.detailNotes||[]};
 }
