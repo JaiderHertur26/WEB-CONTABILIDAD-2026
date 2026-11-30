@@ -1,3 +1,4 @@
+import { registeredFrom, clampRegisteredDate, isRegisteredMovement } from '@/lib/registeredReportingScope';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { Helmet } from 'react-helmet';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog';
@@ -15,9 +16,6 @@ import { isValid, parseISO } from 'date-fns';
 import { createPrintTarget } from '@/lib/nativePrint';
 import { getCompanyScopeIds } from '@/lib/companyHierarchy';
 import FinancialReportsView from '@/components/reports/FinancialReportsView';
-import HistoricalReportPreview from '@/components/reports/HistoricalReportPreview';
-import { buildDocumentaryReference, documentaryRows, historicalFlowRows } from '@/lib/documentaryFinancialReference';
-import { findHistoricalStatement, previewHistoricalConsolidation, consolidatedClassification, historicalMonthlyReport } from '@/lib/historicalReporting';
 import { summarizeResults, assessCoverage, resolveReportingAccount, resultTotals } from '@/lib/financialReportingControls';
 import { summarizePatrimonialAtCutoff, PATRIMONIAL_ASSET_TYPES } from '@/lib/patrimonialAssets';
 import { toAccountingDateInput } from '@/lib/accountingDate';
@@ -32,9 +30,9 @@ const accountDisplay = (code, name, fallback = 'CUENTA CONTABLE') => {
 
 const Reports = () => {
   const { activeCompany, companies, isConsolidated } = useCompany();
+  const accountingFloor=registeredFrom(activeCompany?.id);
 
   const [transactions] = useCompanyData('transactions');
-  const [historicalStatements,,historyLoaded] = useCompanyData('historical_statements');
   const [reportingAssociations] = useCompanyData('reporting_account_associations');
   const [accounts] = useCompanyData('accounts');
   const [bankAccounts] = useCompanyData('bankAccounts');
@@ -47,8 +45,12 @@ const Reports = () => {
   const [inventory] = useCompanyData('inventory');
   
   // Rango de fechas
-  const [startDate, setStartDate] = useState(`${new Date().getFullYear()}-01-01`);
-  const [endDate, setEndDate] = useState(toAccountingDateInput(new Date()));
+  const [requestedStart, setRequestedStart] = useState(`${new Date().getFullYear()}-01-01`);
+  const startDate=clampRegisteredDate(requestedStart,accountingFloor);
+  const setStartDate=value=>setRequestedStart(clampRegisteredDate(value,accountingFloor));
+  const [requestedEnd,setRequestedEnd] = useState(toAccountingDateInput(new Date()));
+  const endDate=clampRegisteredDate(requestedEnd,accountingFloor);
+  const setEndDate=value=>setRequestedEnd(clampRegisteredDate(value,accountingFloor));
   const todayDateKey = toAccountingDateInput(new Date());
   const effectiveEndDate = endDate > todayDateKey ? todayDateKey : endDate;
   const initializedRangeCompanyRef = useRef('');
@@ -96,7 +98,7 @@ const Reports = () => {
   // esa apertura pertenece al año actual. Así Santa Cruz abre el 01/08/2026
   // a partir de los saldos recibidos al 31/07/2026, sin inventar enero-julio.
   useEffect(() => {
-      if (!activeCompany?.id || !historyLoaded) return;
+      if (!activeCompany?.id) return;
       const rangeKey = `${activeCompany.id}|${isConsolidated ? 'C' : 'N'}`;
       if (initializedRangeCompanyRef.current === rangeKey) return;
 
@@ -122,13 +124,12 @@ const Reports = () => {
           if (nextDay.startsWith(String(currentYear)) && nextDay > yearStart) suggestedStart = nextDay;
       }
 
-      const history=!isConsolidated&&findHistoricalStatement(historicalStatements,activeCompany.id,yearStart,todayDateKey);
-      setStartDate(history?yearStart:suggestedStart);
+      setStartDate(clampRegisteredDate(suggestedStart,accountingFloor));
       setEndDate(todayDateKey);
       initializedRangeCompanyRef.current = rangeKey;
-  }, [activeCompany?.id, isConsolidated, initialBalance, bankAccounts, filterByCompany, todayDateKey, historicalStatements, historyLoaded]);
+  }, [activeCompany?.id, isConsolidated, initialBalance, bankAccounts, filterByCompany, todayDateKey, accountingFloor]);
 
-  useEffect(() => { generateReportData(); }, [transactions, accounts, bankAccounts, initialBalance, cashAccounts, fixedAssets, realEstates, accountsReceivable, accountsPayable, inventory, startDate, effectiveEndDate, isConsolidated, filterByCompany, historicalStatements, reportingAssociations]);
+  useEffect(() => { generateReportData(); }, [transactions, accounts, bankAccounts, initialBalance, cashAccounts, fixedAssets, realEstates, accountsReceivable, accountsPayable, inventory, startDate, effectiveEndDate, isConsolidated, filterByCompany, accountingFloor, reportingAssociations]);
 
   const generateReportData = () => {
     const safeParseFloat = (value) => { const parsed = parseFloat(value); return isNaN(parsed) ? 0 : parsed; };
@@ -157,7 +158,7 @@ const Reports = () => {
     // Mantenemos currentYear derivado dinámicamente para que la lógica de depreciación siga funcionando intacta
     const currentYear = getSafeYear(effectiveEndDate).toString();
 
-    const baseValidTransactions = allTransactions.filter(t => 
+    const baseValidTransactions = allTransactions.filter(t => isRegisteredMovement(t,accountingFloor) &&
         !['eliminado', 'anulado', 'cancelado', 'borrador'].includes(t.status?.toLowerCase())
     );
     const validTransactions = expandTransactionsByAllocation(baseValidTransactions);
@@ -202,19 +203,15 @@ const Reports = () => {
     };
 
     const bookClassification = summarizeResults(pnlTransactions, t => resolveReportingAccount(allAccounts,t,reportingAssociations));
-    const history=!isConsolidated&&findHistoricalStatement(historicalStatements,activeCompany?.id,startDate,effectiveEndDate);
-    let historical=null,historyError=null;
-    if(history){try{historical=previewHistoricalConsolidation({statement:history,companyNit:activeCompany?.doc,start:startDate,end:effectiveEndDate,transactions:pnlTransactions,resolveAccount:t=>resolveReportingAccount(allAccounts,t,reportingAssociations)});}catch(e){historyError=e.message;}}
-    const classified=historical?consolidatedClassification(history,bookClassification):bookClassification;
-    const cashFlowStart=historical?historical.detailedStart:startDate;
+    const classified=bookClassification;
+    const cashFlowStart=startDate;
     const hasRegisteredFlow=effectiveEndDate>=cashFlowStart;
     const { operatingIncome, nonOperatingIncome, operatingExpense, nonOperatingExpense } = classified.totals;
     const {income:totalIncome,expense:totalExpenses} = resultTotals(classified.totals);
     const netProfit = classified.net;
     const summaryData = { totalIncome, totalExpenses, netProfit, profitMargin: totalIncome > 0 ? ((netProfit/totalIncome)*100).toFixed(2) : 0 };
     const coverage = assessCoverage({start:startDate,end:effectiveEndDate,openings:[...fInitialBalance,...fBankAccounts],transactions:pnlTransactions});
-    const scopeNote=historical?'Estado de resultados con histórico documentado hasta '+history.end+'. Caja y bancos: movimientos desde '+cashFlowStart+'.':'';
-    if(historical){coverage.issues=historical.coverageIssues;coverage.valid=!coverage.issues.length;}else if(historyError){coverage.issues.push(historyError);coverage.valid=false;}
+    const scopeNote=accountingFloor?'Contabilidad registrada desde el 01/08/2026. Los saldos recibidos constituyen la apertura.':'';
     const section = (title, key, sign) => [
         {item:title,isBold:true},
         ...classified.rows[key].filter(r=>Math.abs(r.amount)>=0.005).map(r=>({item:'  '+accountDisplay(r.code,r.name),amount:sign*r.amount})),
@@ -230,7 +227,7 @@ const Reports = () => {
         ...(classified.rows.unclassifiedExpense.length ? section('GASTOS PENDIENTES DE CLASIFICACIÓN','unclassifiedExpense',-1) : []),
         {item:'RESULTADO NETO DEL PERÍODO',amount:netProfit,isBold:true,isTotal:true},
     ];
-    const controls = {classification:classified,coverage,historical:!!historical,cashFlowStart,hasRegisteredFlow,scopeNote};
+    const controls = {classification:classified,coverage,cashFlowStart,hasRegisteredFlow,scopeNote};
 
     const isAccountMatch = (targetId, accountIdOrString) => {
         if (!accountIdOrString) return false;
@@ -557,11 +554,8 @@ const Reports = () => {
         endDate: effectiveEndDate,
     });
 
-    const documentary=buildDocumentaryReference({records:historicalStatements,companyId:activeCompany?.id,cutoff:effectiveEndDate,registered:{assets:totalAssets,liabilities:totalLiabilities,equity:totalEquity,ppe:manualFixedAssetsValue+realEstatesValue},consolidated:isConsolidated});
-    const balanceReference=documentaryRows(documentary);
-    const flowReference=historical?historicalFlowRows(documentary,cashFlow.initial):[];
-    const balanceTitle=documentary?'ESTADO DE SALDOS REGISTRADOS (PATRIMONIO POR CONCILIAR)':'BALANCE GENERAL';
-    setReportData({ summary: summaryData, incomeStatement, balanceSheet, cashFlow, controls, documentary,balanceReference,flowReference,balanceTitle,historicalComparison: {assets:totalAssets,liabilities:totalLiabilities,equity:totalEquity,grossTangible:manualFixedAssetsValue+realEstatesValue} });
+    const balanceTitle=accountingFloor?'BALANCE GENERAL DE SALDOS REGISTRADOS':'BALANCE GENERAL';
+    setReportData({ summary: summaryData, incomeStatement, balanceSheet, cashFlow, controls, balanceTitle });
   };
   
   const handleExportReport = (data, name) => { 
@@ -691,7 +685,6 @@ const Reports = () => {
                       
                       <tr><td class="td bold"><br/>TOTAL PASIVO + PATRIMONIO</td><td class="td td-right bold border-bottom-double"><br/>$ ${formatNum(totals?.liabilitiesAndEquity)}</td></tr>
                   </table>
-                  ${reportData.balanceReference?.length?'<div class="reference"><table class="table">'+renderItems(reportData.balanceReference)+'</table><p>Referencia documental: no se suma al balance registrado ni constituye certificación patrimonial.</p></div>':''}
               `;
           } else if (printType === 'pnl') {
               content = `
@@ -720,10 +713,10 @@ const Reports = () => {
                   <div class="header">
                       ${companyName}<br/>
                       ${companyNit}<br/>
-                      ${reportData.controls?.hasRegisteredFlow===false?'FLUJO HISTÓRICO DOCUMENTADO AL '+effectiveEndDate:'FLUJO DE EFECTIVO REGISTRADO '+fechaCorte}
+                      ${reportData.controls?.hasRegisteredFlow===false?'FLUJO DE EFECTIVO SIN PERÍODO VÁLIDO':'FLUJO DE EFECTIVO REGISTRADO '+fechaCorte}
                   </div>
                   <table class="table">
-                      ${reportData.controls?.hasRegisteredFlow===false?'<tr><td colspan="2">No existe un período de movimientos posteriores al corte. Los saldos mostrados corresponden a la apertura registrada, no al flujo histórico.</td></tr>':''}
+                      ${reportData.controls?.hasRegisteredFlow===false?'<tr><td colspan="2">Seleccione un período válido para los movimientos registrados.</td></tr>':''}
                       <tr><td class="td bold" colspan="2">Fuentes:</td></tr>
                       <tr><td class="td" style="padding-left:12px;">Disponible Inicial (Caja-Bancos)</td><td class="td td-right border-bottom">${formatNum(initial)}</td></tr>
                       <tr><td class="td bold" style="padding-left:12px;">Más: Entradas reales de efectivo del período</td><td class="td td-right bold border-bottom">${formatNum(totalSources)}</td></tr>
@@ -738,7 +731,6 @@ const Reports = () => {
                       <tr><td class="td bold" style="padding-left:12px;"><br/>Saldo Disponible</td><td class="td td-right bold border-bottom-double"><br/>${formatNum(final)}</td></tr>
                       <tr><td class="td bold" style="padding-left:12px;">Conciliación con Caja/Bancos</td><td class="td td-right bold">${Math.abs(reconciliationDifference || 0) < 0.01 ? 'OK' : `Diferencia ${formatNum(reconciliationDifference)}`}</td></tr>
                   </table>
-                  ${reportData.flowReference?.length?'<div class="reference"><h3>Antecedentes del flujo de efectivo</h3><table class="table">'+reportData.flowReference.filter(x=>x.amount!=null).map(x=>'<tr><td class="td">'+x.item+'</td><td class="td td-right">$ '+formatNum(x.amount)+'</td></tr>').join('')+'</table><p>Referencia histórica separada; no se suma al flujo actual.</p></div>':''}
               `;
           }
 
@@ -794,7 +786,6 @@ const Reports = () => {
               ...toRows(equity),
               { Concepto: 'TOTAL PATRIMONIO', Valor: Number(totals?.equity || 0), __style: 'subtotal' },
               { Concepto: 'TOTAL PASIVO + PATRIMONIO', Valor: Number(totals?.liabilitiesAndEquity || 0), __style: 'total' },
-              ...toRows(reportData.balanceReference||[])
           ];
 
           exportProfessionalTable({
@@ -844,7 +835,6 @@ const Reports = () => {
                   Valor: Number(reconciliationDifference || 0),
                   __style: Math.abs(Number(reconciliationDifference || 0)) < 0.01 ? 'success' : 'total'
               },
-              ...(reportData.flowReference||[]).map(x=>({Concepto:x.item,Valor:x.amount??null,__style:x.isBold?'section':x.isSubtotal?'subtotal':''}))
           ];
 
           exportProfessionalTable({
@@ -852,7 +842,7 @@ const Reports = () => {
               companyName: activeCompany?.name || 'ENTIDAD CONTABLE',
               nit: activeCompany?.doc || '',
               title: 'FLUJO DE EFECTIVO REGISTRADO',
-              period: reportData.controls?.hasRegisteredFlow===false?`CORTE HISTÓRICO AL ${effectiveEndDate}; SIN MOVIMIENTOS POSTERIORES`:`DEL ${reportData.controls?.cashFlowStart||startDate} AL ${effectiveEndDate}`,
+              period: reportData.controls?.hasRegisteredFlow===false?`SIN PERÍODO VÁLIDO`:`DEL ${reportData.controls?.cashFlowStart||startDate} AL ${effectiveEndDate}`,
               sheetName: 'Flujo de Efectivo',
               columns: [
                   { key: 'Concepto', label: 'CONCEPTO / CUENTA', width: 60, type: 'text' },
@@ -879,6 +869,7 @@ const Reports = () => {
       <FinancialReportsView
         activeCompany={activeCompany}
         isConsolidated={isConsolidated}
+        minDate={accountingFloor||undefined}
         startDate={startDate}
         setStartDate={setStartDate}
         endDate={endDate}
@@ -914,7 +905,6 @@ const Reports = () => {
         </section>
       )}
 
-      <HistoricalReportPreview reportingAssociations={reportingAssociations} key={activeCompany?.id||'none'} companyId={activeCompany?.id} nit={activeCompany?.doc} companyName={activeCompany?.name} consolidated={isConsolidated} start={startDate} end={effectiveEndDate} balance={reportData.historicalComparison} setStartDate={setStartDate} initialBalances={filterByCompany(initialBalance)} bankAccounts={filterByCompany(bankAccounts)} cashAccounts={filterByCompany(cashAccounts)} accounts={filterByCompany(accounts)} transactions={expandTransactionsByAllocation(filterByCompany(transactions).filter(t=>!['eliminado','anulado','cancelado','borrador'].includes(String(t.status||'').toLowerCase())))} />
 
       <Dialog open={printConfigOpen} onOpenChange={setPrintConfigOpen}>
         <DialogContent className="sm:max-w-md">

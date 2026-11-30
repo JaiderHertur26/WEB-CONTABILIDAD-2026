@@ -1,0 +1,16 @@
+import assert from 'node:assert/strict';
+import {registeredFrom,clampRegisteredDate,isRegisteredMovement} from '../src/lib/registeredReportingScope.js';
+import {assessCoverage,summarizeMonthlyResults,summarizeResults} from '../src/lib/financialReportingControls.js';
+const floor=registeredFrom('1785774088430');
+assert.equal(floor,'2026-08-01');
+assert.equal(clampRegisteredDate('2026-01-01',floor),floor);
+assert.equal(clampRegisteredDate('2026-07-31',floor),floor);
+assert.equal(clampRegisteredDate('2027-01-01',floor),'2027-01-01');
+assert.equal(registeredFrom('OTHER'),'');
+assert.equal(clampRegisteredDate('2026-01-01',''),'2026-01-01');
+const entries=[{date:'2026-07-31',amount:1234567,type:'income',category:'Culto'},{date:'2026-08-01',amount:100,type:'income',category:'Culto'},{date:'2026-09-01',amount:50,type:'expense',category:'Gasto'},{date:'2026-10-01',amount:50,type:'income',category:'Culto'},{date:'2026-11-30',amount:25,type:'expense',category:'Gasto'}].filter(t=>isRegisteredMovement(t,floor));
+const resolver=t=>({number:t.type==='income'?'4170':'5106',name:t.category});
+const r=summarizeResults(entries,resolver);assert.equal(r.net,75);assert.equal(r.totals.operatingIncome,150);assert.equal(r.totals.operatingExpense,75);
+assert.equal(summarizeMonthlyResults(entries,resolver).length,4);
+assert.equal(assessCoverage({start:floor,end:'2026-11-30',openings:[{date:'2026-07-31'}],transactions:entries}).valid,true);
+console.log('Registered scope: 11 assertions passed; historical movements excluded.');

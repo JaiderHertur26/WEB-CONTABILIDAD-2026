@@ -1,5 +1,4 @@
-import { buildDocumentaryReference, documentaryRows } from '@/lib/documentaryFinancialReference';
-import { findHistoricalStatement, previewHistoricalConsolidation, consolidatedClassification, historicalMonthlyReport } from '@/lib/historicalReporting';
+import { registeredFrom, clampRegisteredDate, isRegisteredMovement } from '@/lib/registeredReportingScope';
 import { parseAccountingDate, getAccountingYear, accountingDateValue } from '@/lib/accountingDate';
 import { getMonthlyClosing, isFiscalYearClosed } from '@/lib/accountingPeriod';
 import { summarizeResults, assessCoverage, resolveReportingAccount, resultTotals, summarizeMonthlyResults, reportDateKey } from '@/lib/financialReportingControls';
@@ -70,6 +69,7 @@ const closingAccountDisplay = (code, name, fallback = 'CUENTA CONTABLE') => {
 
 const BookClosings = () => {
     const { activeCompany, isConsolidated, companies } = useCompany();
+    const accountingFloor=registeredFrom(activeCompany?.id);
     const { canEdit, isReadOnly } = usePermission();
     const companyScopeIds = React.useMemo(
         () => getCompanyScopeIds(companies, activeCompany?.id),
@@ -92,7 +92,6 @@ const BookClosings = () => {
 
     const [report, setReport] = useState(null);
     const [transactions] = useCompanyData('transactions');
-    const [historicalStatements] = useCompanyData('historical_statements');
     const [reportingAssociations,,associationsLoaded] = useCompanyData('reporting_account_associations');
     const [accounts] = useCompanyData('accounts');
     const [bankAccounts] = useCompanyData('bankAccounts');
@@ -170,7 +169,8 @@ const BookClosings = () => {
                 end = new Date();
         }
 
-        const finalStart = new Date(start);
+        const boundedStart=accountingFloor&&isValid(start)&&format(start,'yyyy-MM-dd')<accountingFloor?parseISO(accountingFloor):start;
+        const finalStart = new Date(boundedStart);
         finalStart.setHours(0, 0, 0, 0);
 
         const finalEnd = new Date(end);
@@ -185,12 +185,12 @@ const BookClosings = () => {
         const { start, end } = calculateRange();
 
         if (!isValid(start) || !isValid(end) || start>end || format(end,'yyyy-MM-dd')>format(new Date(),'yyyy-MM-dd')) {
-            toast({ variant: 'destructive', title: "Error de fechas", description: "Las fechas seleccionadas no son válidas." });
+            toast({ variant: 'destructive', title: "Error de fechas", description: accountingFloor?'Selecciona un período válido desde el 01/08/2026.':'Las fechas seleccionadas no son válidas.' });
             return;
         }
 
         const allRelevantBase = transactions.filter(t => {
-            if (!isRelevantCompany(t)) return false;
+            if (!isRelevantCompany(t)||!isRegisteredMovement(t,accountingFloor)) return false;
             const key=reportDateKey(t.date);
             const isValidStatus = !['eliminado', 'anulado', 'cancelado', 'borrador'].includes(String(t.status || '').toLowerCase());
             return key>=format(start,'yyyy-MM-dd') && key<=format(end,'yyyy-MM-dd') && isValidStatus;
@@ -207,17 +207,14 @@ const BookClosings = () => {
         const scopedAccounts=(accounts||[]).filter(isRelevantCompany);
         const resolver=t=>resolveReportingAccount(scopedAccounts,t,reportingAssociations);
         const bookClassification=summarizeResults(allRelevant,resolver);
-        const history=!isConsolidated&&findHistoricalStatement(historicalStatements,activeCompany?.id,format(start,'yyyy-MM-dd'),format(end,'yyyy-MM-dd'));
-        let historical=null,historyError=null,historyMonths=null;
-        if(history){try{historical=previewHistoricalConsolidation({statement:history,companyNit:activeCompany?.doc,start:format(start,'yyyy-MM-dd'),end:format(end,'yyyy-MM-dd'),transactions:allRelevant,resolveAccount:resolver});historyMonths=historicalMonthlyReport({statement:history,companyNit:activeCompany?.doc,start:format(start,'yyyy-MM-dd'),end:format(end,'yyyy-MM-dd'),transactions:allRelevant,resolveAccount:resolver});}catch(e){historical=null;historyError=e.message;}}
-        const classified=historical?consolidatedClassification(history,bookClassification):bookClassification;
+        const classified=bookClassification;
         const {income:totalIncome,expense:totalExpense}=resultTotals(classified.totals);
         const incomeMap=Object.fromEntries(['operatingIncome','nonOperatingIncome','unclassifiedIncome'].flatMap(k=>classified.rows[k].map(row=>[closingAccountDisplay(row.code,row.name),row.amount])));
         const expenseMap=Object.fromEntries(['operatingExpense','nonOperatingExpense','unclassifiedExpense'].flatMap(k=>classified.rows[k].map(row=>[closingAccountDisplay(row.code,row.name),row.amount])));
-        const activeMonthlySummary=(historical?historyMonths:summarizeMonthlyResults(allRelevant,resolver)).map(m=>({mes:months[Number(m.month.slice(5))-1].toUpperCase()+' '+m.month.slice(0,4)+(m.origin==='Histórico documentado'?' (histórico)':''),ingresos:m.income,gastos:m.expense,utilidad:m.net}));
+        const activeMonthlySummary=summarizeMonthlyResults(allRelevant,resolver).map(m=>({mes:months[Number(m.month.slice(5))-1].toUpperCase()+' '+m.month.slice(0,4),ingresos:m.income,gastos:m.expense,utilidad:m.net}));
         const coverage=assessCoverage({start:format(start,'yyyy-MM-dd'),end:format(end,'yyyy-MM-dd'),openings:[...(initialBalance||[]),...(bankAccounts||[])].filter(isRelevantCompany),transactions:allRelevant,requireFullMonths:activeTab==='year'||activeTab==='month'});
-        const scopeNotes=historical?['Estado de resultados: histórico documentado hasta '+history.end+' y comprobantes desde '+historical.detailedStart+'. El flujo y los comprobantes muestran la administración actual.']:[];
-        const controlNotes=[...(historical?historical.coverageIssues:coverage.issues),...(historyError?[historyError]:[]),...(classified.issues.length?['Existen '+classified.issues.length+' movimientos pendientes de revisión contable.']:[])];
+        const scopeNotes=accountingFloor?['Contabilidad registrada desde el 01/08/2026. Los saldos recibidos constituyen la apertura.']:[];
+        const controlNotes=[...coverage.issues,...(classified.issues.length?['Existen '+classified.issues.length+' movimientos pendientes de revisión contable.']:[])];
         const detailNotes=(classified.detailNotes||[]).map(n=>n.category+' — '+n.amount.toLocaleString('es-CO',{style:'currency',currency:'COP'})+': clasificado en su grupo financiero; el auxiliar exacto no consta en el comprobante.');
         const reviewLabel=controlNotes.length?'BORRADOR - COBERTURA O CLASIFICACIÓN PENDIENTE':'INFORMATIVO - SUJETO A REVISIÓN CONTABLE';
 
@@ -481,7 +478,7 @@ const BookClosings = () => {
 
         setReport({
             period: { start, end },
-            classified, coverage, controlNotes, scopeNotes, detailNotes, reviewLabel, reportTab:activeTab, bookNet:bookClassification.net, historicalIncluded:!!historical,
+            classified, coverage, controlNotes, scopeNotes, detailNotes, reviewLabel, reportTab:activeTab, bookNet:bookClassification.net,
             totalIncome,
             totalExpense,
             balance: accountingBalance,
@@ -863,7 +860,7 @@ const BookClosings = () => {
                 ` : ''}
 
                 ${((report.incomeByDestination || []).length > 0 || (report.expenseByDestination || []).length > 0) ? `
-                <div class="section-title">2. Flujo de efectivo registrado ${report.historicalIncluded?' · administración actual':''}</div>
+                <div class="section-title">2. Flujo de efectivo registrado </div>
                 <div class="grid-2">
                     ${(report.incomeByDestination || []).length > 0 ? `
                     <div class="col">
@@ -1092,7 +1089,7 @@ const BookClosings = () => {
         const currentYear = end.getFullYear();
 
         const baseValidTransactions = (transactions || []).filter(t =>
-            isRelevantCompany(t) &&
+            isRelevantCompany(t) && isRegisteredMovement(t,accountingFloor) &&
             !['eliminado', 'anulado', 'cancelado', 'borrador'].includes(String(t.status || '').toLowerCase())
         );
         const validTransactions = expandTransactionsByAllocation(baseValidTransactions);
@@ -1225,7 +1222,6 @@ const BookClosings = () => {
         const totalEquity = totalAssets - totalLiabilities;
         const retainedEquity = totalEquity - balanceNetProfit;
 
-        const documentary=buildDocumentaryReference({records:historicalStatements,companyId:activeCompany?.id,cutoff:endStr,registered:{assets:totalAssets,liabilities:totalLiabilities,equity:totalEquity,ppe:manualFixedAssetsValue+realEstatesValue},consolidated:isConsolidated});
         const balanceGeneral = {
             assets: [
                 { item: 'ACTIVO CORRIENTE', isBold: true },
@@ -1256,7 +1252,7 @@ const BookClosings = () => {
             equity: [
                 { item: 'PATRIMONIO', isBold: true },
                 { item: '  Patrimonio Institucional (Inc. Utilidades Acum.)', amount: retainedEquity },
-                { item: report.historicalIncluded ? '  Resultado de los movimientos registrados' : '  Utilidad del Ejercicio', amount: balanceNetProfit }
+                { item: '  Resultado de los movimientos registrados', amount: balanceNetProfit }
             ],
             totals: {
                 assets: totalAssets,
@@ -1289,7 +1285,7 @@ const BookClosings = () => {
                 `<tr><td>Patrimonio institucional</td><td>$ ${fmtMoney(retainedEquity)}</td></tr>`
             ] : []),
             ...(hasClosingValue(balanceNetProfit) ? [
-                `<tr><td>${report.historicalIncluded ? "Resultado de los movimientos registrados" : "Utilidad del ejercicio"}</td><td>$ ${fmtMoney(balanceNetProfit)}</td></tr>`
+                `<tr><td>Resultado de los movimientos registrados</td><td>$ ${fmtMoney(balanceNetProfit)}</td></tr>`
             ] : []),
             `<tr class="total"><td>Total pasivo + patrimonio</td><td>$ ${fmtMoney(balanceGeneral.totals.liabilitiesAndEquity)}</td></tr>`
         ].join('');
@@ -1427,7 +1423,6 @@ const BookClosings = () => {
                             ${financialPositionRows}
                         </tbody>
                     </table>
-${documentary?'<div class="section-title">Referencia patrimonial histórica (no sumada al balance registrado)</div><table>'+documentaryRows(documentary).filter(x=>x.amount!=null).map(x=>'<tr><td>'+x.item+'</td><td>$ '+fmtMoney(x.amount)+'</td></tr>').join('')+'</table><p>El patrimonio registrado requiere conciliación independiente.</p>':''}
 
                     <div class="balance-ok">${cuadre ? 'BALANCE GENERAL CUADRADO' : 'VERIFICAR CUADRE CONTABLE'}</div>
                 </div>
@@ -1565,7 +1560,7 @@ const months = [
             if (!isRelevantCompany(t)) return false;
             const status = String(t?.status || '').toLowerCase();
             if (['eliminado', 'anulado', 'cancelado', 'borrador'].includes(status)) return false;
-            return getAccountingYear(t?.date) === year;
+            return getAccountingYear(t?.date) === year && isRegisteredMovement(t,accountingFloor);
         });
 
         if (validYearTransactions.length === 0) {
@@ -1598,7 +1593,7 @@ const months = [
             return;
         }
 
-        const yearCoverage=assessCoverage({start:year+'-01-01',end:year+'-12-31',openings:[...(initialBalance||[]),...(bankAccounts||[])].filter(isRelevantCompany),transactions:validYearTransactions});
+        const yearCoverage=assessCoverage({start:clampRegisteredDate(year+'-01-01',accountingFloor),end:year+'-12-31',openings:[...(initialBalance||[]),...(bankAccounts||[])].filter(isRelevantCompany),transactions:validYearTransactions});
         const yearResults=summarizeResults(expandTransactionsByAllocation(validYearTransactions),t=>resolveReportingAccount((accounts||[]).filter(isRelevantCompany),t,reportingAssociations));
         if(yearCoverage.issues.length||yearResults.issues.length){
             toast({variant:'destructive',title:'Vigencia pendiente de conciliación',description:yearCoverage.issues[0]||'Existen movimientos sin clasificación contable. Revise los comprobantes antes del cierre.'});
@@ -1702,14 +1697,14 @@ const months = [
                         {activeTab === 'day' && (
                             <div className="space-y-2 flex-1 min-w-[200px]">
                                 <Label>Seleccionar Día</Label>
-                                <input type="date" value={date} onChange={e => setDate(e.target.value)} className="w-full px-3 py-2 border rounded-lg" />
+                                <input type="date" min={accountingFloor||undefined} value={date} onChange={e => setDate(e.target.value)} className="w-full px-3 py-2 border rounded-lg" />
                             </div>
                         )}
 
                         {activeTab === 'week' && (
                             <div className="space-y-2 flex-1 min-w-[200px]">
                                 <Label>Seleccionar un día de la semana</Label>
-                                <input type="date" value={date} onChange={e => setDate(e.target.value)} className="w-full px-3 py-2 border rounded-lg" />
+                                <input type="date" min={accountingFloor||undefined} value={date} onChange={e => setDate(e.target.value)} className="w-full px-3 py-2 border rounded-lg" />
                                 <p className="text-xs text-slate-500">Se calculará de Lunes a Domingo.</p>
                             </div>
                         )}
@@ -1753,11 +1748,11 @@ const months = [
                             <>
                                 <div className="space-y-2 flex-1 min-w-[200px]">
                                     <Label>Desde</Label>
-                                    <input type="date" value={customStart} onChange={e => setCustomStart(e.target.value)} className="w-full px-3 py-2 border rounded-lg" />
+                                    <input type="date" min={accountingFloor||undefined} value={customStart} onChange={e => setCustomStart(e.target.value)} className="w-full px-3 py-2 border rounded-lg" />
                                 </div>
                                 <div className="space-y-2 flex-1 min-w-[200px]">
                                     <Label>Hasta</Label>
-                                    <input type="date" value={customEnd} onChange={e => setCustomEnd(e.target.value)} className="w-full px-3 py-2 border rounded-lg" />
+                                    <input type="date" min={accountingFloor||undefined} value={customEnd} onChange={e => setCustomEnd(e.target.value)} className="w-full px-3 py-2 border rounded-lg" />
                                 </div>
                             </>
                         )}
