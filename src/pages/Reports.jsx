@@ -598,7 +598,7 @@ const Reports = () => {
   const handlePrintClick = (type) => {
       try {
           if (reportData.controls && (!reportData.controls.coverage.valid || reportData.controls.classification.issues.length)) {
-              toast({ variant: 'destructive', title: 'Reporte pendiente de revisión', description: 'El periodo o la clasificación presenta alertas. Revise el control de integridad antes de certificar.' });
+              toast({ variant: 'destructive', title: 'Reporte pendiente de revisión', description: 'El periodo o la clasificación presenta alertas. Revise las fechas y la clasificación de los comprobantes antes de certificar.' });
           }
           setPrintType(type);
           setPrintConfigOpen(true);
@@ -882,29 +882,6 @@ const Reports = () => {
         onExportPnl={() => handleExportReport(reportData.incomeStatement, 'Estado_de_Resultados')}
         onExportCashFlow={handleExportCashFlow}
       />
-
-      {reportData.controls && (
-        <section className="mx-auto my-4 max-w-7xl rounded-2xl border border-slate-200 bg-white p-4 sm:p-6">
-          <h2 className="text-lg font-bold text-slate-900">Control de integridad y datos financieros para trámites</h2>
-          <p className="mt-1 text-sm text-slate-600">Periodo solicitado: {startDate} a {effectiveEndDate}. Los promedios solo se muestran para meses completos sin alertas de cobertura o clasificación. No constituyen certificación contable.</p>
-          <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          {Object.entries({operatingIncome:'Ingresos operacionales',operatingExpense:'Egresos operacionales',nonOperatingIncome:'Ingresos no operacionales',nonOperatingExpense:'Egresos no operacionales'}).map(([key,label])=>{
-            const value=reportData.controls.classification.totals[key];
-            const canAverage=reportData.controls.coverage.valid && !reportData.controls.classification.issues.length;
-            return <div key={key} className="rounded-xl bg-slate-50 p-3"><p className="text-xs font-semibold text-slate-600">{label}</p><p className="mt-2 font-mono text-lg font-bold text-slate-900">{value.toLocaleString('es-CO',{style:'currency',currency:'COP'})}</p><p className="mt-1 text-xs text-slate-600">{canAverage ? 'Promedio mensual: '+(value/reportData.controls.coverage.months).toLocaleString('es-CO',{style:'currency',currency:'COP'}) : 'Promedio pendiente de verificación'}</p></div>;
-          })}
-          </div>
-          {reportData.controls.scopeNote&&<p className="mt-3 text-sm text-slate-600">{reportData.controls.scopeNote}</p>}
-          {reportData.controls.classification.detailNotes?.length>0&&<details className="mt-3 text-sm text-slate-600"><summary>Detalle de auxiliares contables ({reportData.controls.classification.detailNotes.length})</summary>{reportData.controls.classification.detailNotes.map((n,i)=><p key={i}>{n.category} · {n.amount.toLocaleString('es-CO',{style:'currency',currency:'COP'})} · {n.reason}. Cuentas posibles: {n.candidateCodes.join(', ')}</p>)}</details>}
-          <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950">
-            <p className="font-semibold">Revisión requerida antes de certificar</p>
-            <p>Contrastar patrimonio con los libros y el inventario recibido; el balance calculado por diferencia no es una conciliación independiente.</p>
-            {reportData.controls.coverage.issues.map((issue,i)=><p key={i} className="mt-2">{issue}</p>)}
-            {reportData.controls.classification.issues.length>0 && <details className="mt-2"><summary className="cursor-pointer font-semibold">{reportData.controls.classification.issues.length} comprobantes requieren revisión de cuenta o clasificación</summary><ul className="mt-2 space-y-2">{reportData.controls.classification.issues.map((issue,i)=><li key={i} className="rounded bg-white/70 p-2"><strong>{issue.category||'Movimiento'} · {issue.id||'Sin identificador'}</strong><p>{issue.reason}{issue.amount!=null?' · '+issue.amount.toLocaleString('es-CO',{style:'currency',currency:'COP'}):''}</p>{issue.candidateCodes?.length>0&&<p>Cuentas posibles: {issue.candidateCodes.join(', ')}. El grupo financiero se conserva; no se asigna un auxiliar sin respaldo.</p>}</li>)}</ul></details>}
-          </div>
-        </section>
-      )}
-
 
       <Dialog open={printConfigOpen} onOpenChange={setPrintConfigOpen}>
         <DialogContent className="sm:max-w-md">
