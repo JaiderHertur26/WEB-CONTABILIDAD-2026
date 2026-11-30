@@ -1,0 +1,13 @@
+import assert from 'node:assert/strict';
+import {buildDocumentaryReference,documentaryRows,historicalFlowRows} from '../src/lib/documentaryFinancialReference.js';
+const historic={companyId:'A',periodConfirmed:true,end:'2026-07-31',balance:{assets:440791836.67,liabilities:200000,equity:440591836.67,propertyPlantEquipment:412599800},cashFlow:{initial:2441083.55,investments:410000,assetPurchasesAndImprovements:121487350,thirdPartyPending:200000,available:26097036.67},handover:{date:'2026-08-01'}};
+const registered={assets:9029449,ppe:0,equity:9029449,liabilities:0};
+const d=buildDocumentaryReference({records:[historic],companyId:'A',cutoff:'2026-11-30',registered});
+assert.equal(d.historicalPPE,412599800);assert.equal(d.registeredAssets,9029449);assert.equal(d.registeredPPE,0);
+assert.equal(documentaryRows(d).find(x=>x.item==='Propiedad, planta y equipo histórica').amount,412599800);
+assert.equal(historicalFlowRows(d,6925294).at(-1).amount,6925294);
+assert.equal(buildDocumentaryReference({records:[historic],companyId:'B',cutoff:'2026-11-30',registered}),null);
+assert.equal(buildDocumentaryReference({records:[historic],companyId:'A',cutoff:'2026-07-30',registered}),null);
+assert.equal(buildDocumentaryReference({records:[historic],companyId:'A',cutoff:'2026-11-30',registered,consolidated:true}),null);
+assert.equal(registered.assets,9029449);
+console.log('Documentary reference: 9 assertions passed; no posting or duplication.');

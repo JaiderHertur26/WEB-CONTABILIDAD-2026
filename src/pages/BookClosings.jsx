@@ -1,3 +1,4 @@
+import { buildDocumentaryReference, documentaryRows } from '@/lib/documentaryFinancialReference';
 import { findHistoricalStatement, previewHistoricalConsolidation, consolidatedClassification, historicalMonthlyReport } from '@/lib/historicalReporting';
 import { parseAccountingDate, getAccountingYear, accountingDateValue } from '@/lib/accountingDate';
 import { getMonthlyClosing, isFiscalYearClosed } from '@/lib/accountingPeriod';
@@ -739,7 +740,7 @@ const BookClosings = () => {
             return data.map(item => `
                 <tr>
                     <td style="padding: 6px 8px; border: 1px solid #e2e8f0; font-size: 11px;">${item.name}</td>
-                    <td style="padding: 6px 8px; border: 1px solid #e2e8f0; text-align: right; font-family: monospace; font-size: 12px; font-weight: bold;">$${item.total.toLocaleString('es-ES', { minimumFractionDigits: 2 })}</td>
+                    <td style="padding: 6px 8px; border: 1px solid #e2e8f0; text-align: right; font-family: monospace; font-size: 12px; font-weight: bold;">$${item.total.toLocaleString('es-CO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
                 </tr>
             `).join('');
         };
@@ -783,9 +784,6 @@ const BookClosings = () => {
                 </style>
             </head>
             <body>
-                <p style="font-size:11px;text-align:center;font-weight:bold;">${report.reviewLabel}</p>
-                ${[...(report.scopeNotes||[]),...(report.detailNotes||[]),...report.controlNotes].map(note=>`<p style="font-size:10px;">${note}</p>`).join('')}
-                ${classificationSummaryHtml(report)}
                 <div class="header">
                     <h1>${activeCompany?.name || 'ENTIDAD NO IDENTIFICADA'}</h1>
                     <p>NIT: ${activeCompany?.doc || 'PENDIENTE'}</p>
@@ -794,19 +792,23 @@ const BookClosings = () => {
                 
                 <div class="title">ACTA DE CIERRE CONTABLE</div>
                 <p class="period">Periodo: ${formattedStart} al ${formattedEnd}</p>
+                <p style="font-size:11px;text-align:center;font-weight:bold;">${report.reviewLabel}</p>
+                ${[...(report.scopeNotes||[]),...(report.detailNotes||[]),...report.controlNotes].map(note=>`<p style="font-size:10px;">${note}</p>`).join('')}
+                ${classificationSummaryHtml(report)}
+
 
                 <div class="summary-box">
                     <div class="summary-item">
                         <div class="summary-label">Total Ingresos Contables</div>
-                        <div class="summary-value" style="color: #16a34a;">$${report.totalIncome.toLocaleString('es-ES', { minimumFractionDigits: 2 })}</div>
+                        <div class="summary-value" style="color: #16a34a;">$${report.totalIncome.toLocaleString('es-CO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
                     </div>
                     <div class="summary-item">
                         <div class="summary-label">Total Gastos Contables</div>
-                        <div class="summary-value" style="color: #dc2626;">$${report.totalExpense.toLocaleString('es-ES', { minimumFractionDigits: 2 })}</div>
+                        <div class="summary-value" style="color: #dc2626;">$${report.totalExpense.toLocaleString('es-CO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
                     </div>
                     <div class="summary-item">
                         <div class="summary-label">Utilidad / Pérdida</div>
-                        <div class="summary-value" style="color: #2563eb;">$${report.balance.toLocaleString('es-ES', { minimumFractionDigits: 2 })}</div>
+                        <div class="summary-value" style="color: #2563eb;">$${report.balance.toLocaleString('es-CO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
                     </div>
                 </div>
         
@@ -825,16 +827,16 @@ const BookClosings = () => {
                         ${report.monthlySummary.map(m => `
                             <tr>
                                 <td style="border: 1px solid #000; padding: 6px; font-weight: normal; font-size: 11px;">${m.mes}</td>
-                                <td style="border: 1px solid #000; padding: 6px; font-size: 11px;">${hasClosingValue(m.ingresos) ? `$ ${m.ingresos.toLocaleString('es-ES', { minimumFractionDigits: 0 })}` : ''}</td>
-                                <td style="border: 1px solid #000; padding: 6px; font-size: 11px;">${hasClosingValue(m.gastos) ? `$ ${m.gastos.toLocaleString('es-ES', { minimumFractionDigits: 0 })}` : ''}</td>
-                                <td style="border: 1px solid #000; padding: 6px; font-size: 11px;">${hasClosingValue(m.utilidad) ? `$ ${m.utilidad.toLocaleString('es-ES', { minimumFractionDigits: 0 })}` : ''}</td>
+                                <td style="border: 1px solid #000; padding: 6px; font-size: 11px;">${hasClosingValue(m.ingresos) ? `$ ${m.ingresos.toLocaleString('es-CO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : ''}</td>
+                                <td style="border: 1px solid #000; padding: 6px; font-size: 11px;">${hasClosingValue(m.gastos) ? `$ ${m.gastos.toLocaleString('es-CO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : ''}</td>
+                                <td style="border: 1px solid #000; padding: 6px; font-size: 11px;">${hasClosingValue(m.utilidad) ? `$ ${m.utilidad.toLocaleString('es-CO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : ''}</td>
                             </tr>
                         `).join('')}
                         <tr style="background-color: #f8fafc;">
                             <td style="border: 1px solid #000; padding: 6px; font-weight: bold; font-size: 11px;">TOTAL</td>
-                            <td style="border: 1px solid #000; padding: 6px; font-weight: bold; font-size: 11px;">${hasClosingValue(report.totalIncome) ? `$ ${report.totalIncome.toLocaleString('es-ES', { minimumFractionDigits: 0 })}` : ''}</td>
-                            <td style="border: 1px solid #000; padding: 6px; font-weight: bold; font-size: 11px;">${hasClosingValue(report.totalExpense) ? `$ ${report.totalExpense.toLocaleString('es-ES', { minimumFractionDigits: 0 })}` : ''}</td>
-                            <td style="border: 1px solid #000; padding: 6px; font-weight: bold; font-size: 11px;">${hasClosingValue(report.balance) ? `$ ${report.balance.toLocaleString('es-ES', { minimumFractionDigits: 0 })}` : ''}</td>
+                            <td style="border: 1px solid #000; padding: 6px; font-weight: bold; font-size: 11px;">${hasClosingValue(report.totalIncome) ? `$ ${report.totalIncome.toLocaleString('es-CO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : ''}</td>
+                            <td style="border: 1px solid #000; padding: 6px; font-weight: bold; font-size: 11px;">${hasClosingValue(report.totalExpense) ? `$ ${report.totalExpense.toLocaleString('es-CO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : ''}</td>
+                            <td style="border: 1px solid #000; padding: 6px; font-weight: bold; font-size: 11px;">${hasClosingValue(report.balance) ? `$ ${report.balance.toLocaleString('es-CO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : ''}</td>
                         </tr>
                     </tbody>
                 </table>
@@ -861,7 +863,7 @@ const BookClosings = () => {
                 ` : ''}
 
                 ${((report.incomeByDestination || []).length > 0 || (report.expenseByDestination || []).length > 0) ? `
-                <div class="section-title">2. Flujo de Efectivo Real (Entradas y Salidas)</div>
+                <div class="section-title">2. Flujo de efectivo registrado ${report.historicalIncluded?' · administración actual':''}</div>
                 <div class="grid-2">
                     ${(report.incomeByDestination || []).length > 0 ? `
                     <div class="col">
@@ -885,16 +887,16 @@ const BookClosings = () => {
                 <div style="font-size: 10px; color: #475569; margin-bottom: 5px;">Estos valores representan inversiones en el patrimonio o administración de pasivos. No afectan la utilidad de la parroquia.</div>
                 <table style="width: 100%; margin-bottom: 15px;">
                     <tbody>
-                        ${hasClosingValue(report.conciliacion?.capitalizacion) ? `<tr><td style="font-weight: bold; background-color: #ecfdf5;">Capitalización de Activos (Anticipos, Obras, Equipos):</td><td style="text-align: right; font-weight: bold; background-color: #ecfdf5; width: 35%;">$${report.conciliacion.capitalizacion.toLocaleString('es-ES', { minimumFractionDigits: 2 })}</td></tr>` : ''}
+                        ${hasClosingValue(report.conciliacion?.capitalizacion) ? `<tr><td style="font-weight: bold; background-color: #ecfdf5;">Capitalización de Activos (Anticipos, Obras, Equipos):</td><td style="text-align: right; font-weight: bold; background-color: #ecfdf5; width: 35%;">$${report.conciliacion.capitalizacion.toLocaleString('es-CO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td></tr>` : ''}
                         
                         ${report.conciliacion.tercerosList.map(item => `
                             <tr>
                                 <td style="font-weight: bold; background-color: #fffbeb;">${item.name}:</td>
-                                <td style="text-align: right; font-weight: bold; background-color: #fffbeb; width: 35%;">$${item.total.toLocaleString('es-ES', { minimumFractionDigits: 2 })}</td>
+                                <td style="text-align: right; font-weight: bold; background-color: #fffbeb; width: 35%;">$${item.total.toLocaleString('es-CO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
                             </tr>
                         `).join('')}
 
-                        ${hasClosingValue(saldoNetoTerceros) ? `<tr><td style="font-weight: bold; background-color: #fef3c7; color: #92400e;">Saldo Pendiente (Deuda Viva del Periodo):</td><td style="text-align: right; font-weight: bold; background-color: #fef3c7; color: #92400e; width: 35%;">$${saldoNetoTerceros.toLocaleString('es-ES', { minimumFractionDigits: 2 })}</td></tr>` : ''}
+                        ${hasClosingValue(saldoNetoTerceros) ? `<tr><td style="font-weight: bold; background-color: #fef3c7; color: #92400e;">Saldo Pendiente (Deuda Viva del Periodo):</td><td style="text-align: right; font-weight: bold; background-color: #fef3c7; color: #92400e; width: 35%;">$${saldoNetoTerceros.toLocaleString('es-CO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td></tr>` : ''}
                     </tbody>
                 </table>
                 ` : ''}
@@ -929,7 +931,7 @@ const BookClosings = () => {
         return data.map(item => `
             <tr>
                 <td style="padding: 5px 8px; border: 1px solid #cbd5e1; font-size: 10pt; text-transform: uppercase;">${item.name}</td>
-                <td style="padding: 5px 8px; border: 1px solid #cbd5e1; text-align: right; font-family: monospace; font-size: 10.5pt; font-weight: bold;">$${item.total.toLocaleString('es-ES', { minimumFractionDigits: 2 })}</td>
+                <td style="padding: 5px 8px; border: 1px solid #cbd5e1; text-align: right; font-family: monospace; font-size: 10.5pt; font-weight: bold;">$${item.total.toLocaleString('es-CO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
             </tr>
         `).join('');
     };
@@ -1223,14 +1225,15 @@ const BookClosings = () => {
         const totalEquity = totalAssets - totalLiabilities;
         const retainedEquity = totalEquity - balanceNetProfit;
 
+        const documentary=buildDocumentaryReference({records:historicalStatements,companyId:activeCompany?.id,cutoff:endStr,registered:{assets:totalAssets,liabilities:totalLiabilities,equity:totalEquity,ppe:manualFixedAssetsValue+realEstatesValue},consolidated:isConsolidated});
         const balanceGeneral = {
             assets: [
                 { item: 'ACTIVO CORRIENTE', isBold: true },
                 { item: '  Efectivo y Equivalentes', isBold: true },
-                { item: '    Total Caja, Bancos y Aportes', amount: cajaGeneralValue, isSubtotal: true },
+                { item: '    Total efectivo disponible (Caja y Bancos)', amount: totalCashBalance+totalBankBalances, isSubtotal: true },
                 { item: '      Caja Principal', amount: cajaPrincipalBalance },
                 { item: '      Cuentas Bancarias', amount: totalBankBalances },
-                { item: '      Aportes Ordinarios', amount: totalInvestmentBalances },
+                { item: '  Aportes / inversiones (fuera del efectivo)', amount: totalInvestmentBalances },
                 { item: '  Cuentas por Cobrar', amount: accountsReceivableValue },
                 { item: '  Anticipos a Proveedores', amount: anticiposValue },
                 { item: '  Otros Activos Corrientes', amount: otherAssetsValue },
@@ -1263,7 +1266,7 @@ const BookClosings = () => {
             }
         };
 
-        const fmtMoney = (value) => Number(value || 0).toLocaleString('es-CO', { minimumFractionDigits: 0, maximumFractionDigits: 0 });
+        const fmtMoney = (value) => Number(value || 0).toLocaleString('es-CO', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
         const cuadre = Math.abs(balanceGeneral.totals.assets - balanceGeneral.totals.liabilitiesAndEquity) < 0.01;
 
         const mainCashAccount = allAccounts.find(account => String(account.number || '') === '11050501')
@@ -1278,7 +1281,7 @@ const BookClosings = () => {
             ...(hasClosingValue(totalActivoNoCorriente) ? [
                 `<tr><td>Activo no corriente</td><td>$ ${fmtMoney(totalActivoNoCorriente)}</td></tr>`
             ] : []),
-            `<tr class="total"><td>Total activo</td><td>$ ${fmtMoney(balanceGeneral.totals.assets)}</td></tr>`,
+            `<tr class="total"><td>Total activo registrado</td><td>$ ${fmtMoney(balanceGeneral.totals.assets)}</td></tr>`,
             ...(hasClosingValue(balanceGeneral.totals.liabilities) ? [
                 `<tr><td>Total pasivo</td><td>$ ${fmtMoney(balanceGeneral.totals.liabilities)}</td></tr>`
             ] : []),
@@ -1308,7 +1311,7 @@ const BookClosings = () => {
             ...(hasClosingValue(totalInvestmentBalances) ? [
                 `<tr><td>${closingAccountDisplay(investmentAccount?.number || '12950501', investmentAccount?.name || 'APORTES ORDINARIOS')}</td><td>$ ${fmtMoney(totalInvestmentBalances)}</td></tr>`
             ] : []),
-            `<tr class="total"><td>Efectivo, bancos y aportes</td><td>$ ${fmtMoney(cajaGeneralValue)}</td></tr>`
+            `<tr class="total"><td>Efectivo disponible (Caja y Bancos)</td><td>$ ${fmtMoney(totalCashBalance+totalBankBalances)}</td></tr><tr><td>Total efectivo e inversiones registradas</td><td>$ ${fmtMoney(cajaGeneralValue)}</td></tr>`
         ].join('');
 
         const hasOtherCurrentDetail =
@@ -1424,6 +1427,8 @@ const BookClosings = () => {
                             ${financialPositionRows}
                         </tbody>
                     </table>
+${documentary?'<div class="section-title">Referencia patrimonial histórica (no sumada al balance registrado)</div><table>'+documentaryRows(documentary).filter(x=>x.amount!=null).map(x=>'<tr><td>'+x.item+'</td><td>$ '+fmtMoney(x.amount)+'</td></tr>').join('')+'</table><p>El patrimonio registrado requiere conciliación independiente.</p>':''}
+
                     <div class="balance-ok">${cuadre ? 'BALANCE GENERAL CUADRADO' : 'VERIFICAR CUADRE CONTABLE'}</div>
                 </div>
 
@@ -1821,7 +1826,7 @@ const months = [
                                     <span className="text-xs font-semibold text-green-600 bg-green-100 px-2 py-1 rounded-full print:bg-transparent print:border print:border-black print:text-black">Ingresos</span>
                                 </div>
                                 <p className="text-slate-600 text-sm font-medium">Total Ingresos Contables</p>
-                                <p className="text-3xl font-bold text-slate-900 mt-1">${report.totalIncome.toLocaleString('es-ES', { minimumFractionDigits: 2 })}</p>
+                                <p className="text-3xl font-bold text-slate-900 mt-1">${report.totalIncome.toLocaleString('es-CO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</p>
                             </div>
 
                             <div className="bg-gradient-to-br from-red-50 to-pink-50 p-6 rounded-xl border border-red-100 shadow-sm print:shadow-none print:border-slate-300">
@@ -1830,7 +1835,7 @@ const months = [
                                     <span className="text-xs font-semibold text-red-600 bg-red-100 px-2 py-1 rounded-full print:bg-transparent print:border print:border-black print:text-black">Egresos</span>
                                 </div>
                                 <p className="text-slate-600 text-sm font-medium">Total Gastos Contables</p>
-                                <p className="text-3xl font-bold text-slate-900 mt-1">${report.totalExpense.toLocaleString('es-ES', { minimumFractionDigits: 2 })}</p>
+                                <p className="text-3xl font-bold text-slate-900 mt-1">${report.totalExpense.toLocaleString('es-CO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</p>
                             </div>
 
                             <div className={`bg-gradient-to-br p-6 rounded-xl border shadow-sm print:shadow-none print:border-slate-300 ${report.balance >= 0 ? 'from-blue-50 to-indigo-50 border-blue-100' : 'from-orange-50 to-red-50 border-orange-100'}`}>
@@ -1842,7 +1847,7 @@ const months = [
                                 </div>
                                 <p className="text-slate-600 text-sm font-medium">Utilidad / Pérdida</p>
                                 <p className={`text-3xl font-bold mt-1 ${report.balance >= 0 ? 'text-blue-900' : 'text-orange-900'} print:text-black`}>
-                                    ${report.balance.toLocaleString('es-ES', { minimumFractionDigits: 2 })}
+                                    ${report.balance.toLocaleString('es-CO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                                 </p>
                             </div>
 
@@ -1855,7 +1860,7 @@ const months = [
                                 </div>
                                 <p className="text-slate-600 text-sm font-medium">Utilidad / Pérdida Sin Aportes</p>
                                 <p className={`text-3xl font-bold mt-1 ${Number(report.balanceWithoutContributions || 0) >= 0 ? 'text-violet-900' : 'text-orange-900'} print:text-black`}>
-                                    ${Number(report.balanceWithoutContributions || 0).toLocaleString('es-ES', { minimumFractionDigits: 2 })}
+                                    ${Number(report.balanceWithoutContributions || 0).toLocaleString('es-CO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                                 </p>
                             </div>
                         </div>
@@ -1877,7 +1882,7 @@ const months = [
                                         </p>
                                         <div className="bg-white p-3 rounded border border-emerald-100 flex justify-between">
                                             <span className="text-sm font-bold text-slate-600">Total Capitalizado:</span>
-                                            <span className="font-mono font-bold text-emerald-700">${report.conciliacion.capitalizacion.toLocaleString('es-ES', { minimumFractionDigits: 2 })}</span>
+                                            <span className="font-mono font-bold text-emerald-700">${report.conciliacion.capitalizacion.toLocaleString('es-CO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
                                         </div>
                                     </div>
                                 )}
@@ -1896,7 +1901,7 @@ const months = [
                                                 {report.conciliacion.tercerosList.map((item, i) => (
                                                     <div key={`tercero-${i}`} className="bg-white p-2.5 rounded border border-amber-100 flex justify-between">
                                                         <span className="text-xs font-bold text-slate-600">{item.name}:</span>
-                                                        <span className="font-mono font-bold text-amber-700">${item.total.toLocaleString('es-ES', { minimumFractionDigits: 2 })}</span>
+                                                        <span className="font-mono font-bold text-amber-700">${item.total.toLocaleString('es-CO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
                                                     </div>
                                                 ))}
                                             </div>
@@ -1906,7 +1911,7 @@ const months = [
                                             <div className="mt-4 pt-3 border-t border-amber-200 flex justify-between">
                                                 <span className="text-sm font-bold text-amber-900">Saldo Pendiente (Deuda Viva):</span>
                                                 <span className="font-mono font-bold text-amber-900 text-lg">
-                                                    ${((report.conciliacion?.tercerosIn || 0) - (report.conciliacion?.tercerosOut || 0)).toLocaleString('es-ES', { minimumFractionDigits: 2 })}
+                                                    ${((report.conciliacion?.tercerosIn || 0) - (report.conciliacion?.tercerosOut || 0)).toLocaleString('es-CO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                                                 </span>
                                             </div>
                                         )}
@@ -1930,7 +1935,7 @@ const months = [
                                                     <div className="w-2 h-2 rounded-full bg-green-400 mr-3 print:hidden"></div>
                                                     <span className="text-sm font-medium text-slate-700 uppercase">{item.name}</span>
                                                 </div>
-                                                <span className="font-bold text-slate-900">${item.total.toLocaleString('es-ES', { minimumFractionDigits: 2 })}</span>
+                                                <span className="font-bold text-slate-900">${item.total.toLocaleString('es-CO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
                                             </div>
                                         )) : <div className="p-6 text-center text-slate-400 text-sm">No hubo ingresos contables.</div>}
                                     </div>
@@ -1947,7 +1952,7 @@ const months = [
                                                     <div className="w-2 h-2 rounded-full bg-red-400 mr-3 print:hidden"></div>
                                                     <span className="text-sm font-medium text-slate-700 uppercase">{item.name}</span>
                                                 </div>
-                                                <span className="font-bold text-slate-900">${item.total.toLocaleString('es-ES', { minimumFractionDigits: 2 })}</span>
+                                                <span className="font-bold text-slate-900">${item.total.toLocaleString('es-CO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
                                             </div>
                                         )) : <div className="p-6 text-center text-slate-400 text-sm">No hubo gastos contables.</div>}
                                     </div>
@@ -1966,7 +1971,7 @@ const months = [
                                         {report.incomeByDestination.length > 0 ? report.incomeByDestination.map((item, i) => (
                                             <div key={i} className="p-3 flex justify-between items-center">
                                                 <span className="text-sm font-medium text-slate-600">{item.name}</span>
-                                                <span className="font-semibold text-slate-800">${item.total.toLocaleString('es-ES', { minimumFractionDigits: 2 })}</span>
+                                                <span className="font-semibold text-slate-800">${item.total.toLocaleString('es-CO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
                                             </div>
                                         )) : <div className="p-4 text-center text-slate-400 text-sm">Sin entradas a caja o bancos.</div>}
                                     </div>
@@ -1980,7 +1985,7 @@ const months = [
                                         {report.expenseByDestination.length > 0 ? report.expenseByDestination.map((item, i) => (
                                             <div key={i} className="p-3 flex justify-between items-center">
                                                 <span className="text-sm font-medium text-slate-600">{item.name}</span>
-                                                <span className="font-semibold text-slate-800">${item.total.toLocaleString('es-ES', { minimumFractionDigits: 2 })}</span>
+                                                <span className="font-semibold text-slate-800">${item.total.toLocaleString('es-CO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
                                             </div>
                                         )) : <div className="p-4 text-center text-slate-400 text-sm">Sin salidas de caja o bancos.</div>}
                                     </div>

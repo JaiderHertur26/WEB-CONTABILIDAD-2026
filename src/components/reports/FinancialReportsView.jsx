@@ -285,7 +285,7 @@ const FinancialReportsView = ({
 
       <div className={`${mobileReport === 'balance' ? 'block' : 'hidden'} md:block`}>
         <ReportCard
-          title="Balance General"
+          title={reportData.documentary?"Estado de saldos registrados":"Balance General"}
           eyebrow="Posición financiera"
           icon={Scale}
           actions={<ExportActions onPdf={() => onPrint('balance')} onExcel={onExportBalance} />}
@@ -304,7 +304,7 @@ const FinancialReportsView = ({
               </div>
               <FinancialRows items={reportData.balanceSheet.assets} />
               <div className="grid grid-cols-[1fr_auto] gap-3 border-t-2 border-slate-900 px-4 py-3 text-sm font-bold text-slate-950">
-                <span>Total Activos</span><span className="font-mono">{signedMoney(reportData.balanceSheet.totals.assets)}</span>
+                <span>{reportData.documentary?'Total activos registrados':'Total Activos'}</span><span className="font-mono">{signedMoney(reportData.balanceSheet.totals.assets)}</span>
               </div>
             </div>
             <div className="overflow-hidden rounded-2xl border border-slate-200">
@@ -332,9 +332,11 @@ const FinancialReportsView = ({
         </ReportCard>
       </div>
 
+      {reportData.balanceReference?.length>0&&<div className="rounded-2xl border border-slate-200 bg-white p-4"><h3 className="font-semibold">Referencia patrimonial histórica</h3><p className="text-sm text-slate-600">No incluida en los saldos registrados; pendiente de conciliación.</p><FinancialRows items={reportData.balanceReference}/></div>}
+      {reportData.flowReference?.length>0&&<div className="rounded-2xl border border-slate-200 bg-white p-4"><h3 className="font-semibold">Antecedentes del flujo de efectivo</h3><p className="text-sm text-slate-600">Información histórica separada, no sumada al flujo actual.</p><FinancialRows items={reportData.flowReference}/></div>}
       <div className={`${mobileReport === 'cashflow' ? 'block' : 'hidden'} md:block`}>
         <ReportCard
-          title={reportData.controls?.historical? "Flujo de efectivo registrado desde "+reportData.controls.cashFlowStart : "Flujo de Efectivo"}
+          title={reportData.controls?.hasRegisteredFlow===false?"Apertura registrada · sin movimientos posteriores":reportData.controls?.historical? "Flujo de efectivo registrado desde "+reportData.controls.cashFlowStart : "Flujo de Efectivo"}
           eyebrow="Liquidez real"
           icon={Landmark}
           actions={<ExportActions onPdf={() => onPrint('cashflow')} onExcel={onExportCashFlow} />}

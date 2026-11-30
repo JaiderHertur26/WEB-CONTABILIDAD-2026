@@ -16,6 +16,7 @@ import { createPrintTarget } from '@/lib/nativePrint';
 import { getCompanyScopeIds } from '@/lib/companyHierarchy';
 import FinancialReportsView from '@/components/reports/FinancialReportsView';
 import HistoricalReportPreview from '@/components/reports/HistoricalReportPreview';
+import { buildDocumentaryReference, documentaryRows, historicalFlowRows } from '@/lib/documentaryFinancialReference';
 import { findHistoricalStatement, previewHistoricalConsolidation, consolidatedClassification, historicalMonthlyReport } from '@/lib/historicalReporting';
 import { summarizeResults, assessCoverage, resolveReportingAccount, resultTotals } from '@/lib/financialReportingControls';
 import { summarizePatrimonialAtCutoff, PATRIMONIAL_ASSET_TYPES } from '@/lib/patrimonialAssets';
@@ -206,6 +207,7 @@ const Reports = () => {
     if(history){try{historical=previewHistoricalConsolidation({statement:history,companyNit:activeCompany?.doc,start:startDate,end:effectiveEndDate,transactions:pnlTransactions,resolveAccount:t=>resolveReportingAccount(allAccounts,t,reportingAssociations)});}catch(e){historyError=e.message;}}
     const classified=historical?consolidatedClassification(history,bookClassification):bookClassification;
     const cashFlowStart=historical?historical.detailedStart:startDate;
+    const hasRegisteredFlow=effectiveEndDate>=cashFlowStart;
     const { operatingIncome, nonOperatingIncome, operatingExpense, nonOperatingExpense } = classified.totals;
     const {income:totalIncome,expense:totalExpenses} = resultTotals(classified.totals);
     const netProfit = classified.net;
@@ -228,7 +230,7 @@ const Reports = () => {
         ...(classified.rows.unclassifiedExpense.length ? section('GASTOS PENDIENTES DE CLASIFICACIÓN','unclassifiedExpense',-1) : []),
         {item:'RESULTADO NETO DEL PERÍODO',amount:netProfit,isBold:true,isTotal:true},
     ];
-    const controls = {classification:classified,coverage,historical:!!historical,cashFlowStart,scopeNote};
+    const controls = {classification:classified,coverage,historical:!!historical,cashFlowStart,hasRegisteredFlow,scopeNote};
 
     const isAccountMatch = (targetId, accountIdOrString) => {
         if (!accountIdOrString) return false;
@@ -382,7 +384,7 @@ const Reports = () => {
             ...bankRows,
         ] : []),
         ...(hasReportValue(totalInvestmentBalances) ? [
-            { item: '      APORTES / INVERSIONES', amount: totalInvestmentBalances, isSubtotal: true },
+            { item: '  APORTES / INVERSIONES (NO INCLUIDOS EN EL EFECTIVO)', amount: totalInvestmentBalances, isSubtotal: true },
             {
                 item: `        ${accountDisplay(investmentAccount?.number || '12950501', investmentAccount?.name || 'APORTES ORDINARIOS')}`,
                 amount: totalInvestmentBalances,
@@ -465,8 +467,8 @@ const Reports = () => {
 
     const currentAssetRows = [
         ...(cashDetailRows.length > 0 || hasReportValue(cajaGeneralValue) ? [
-            { item: '  Efectivo, Bancos y Aportes', isBold: true },
-            { item: '    Total Caja, Bancos y Aportes', amount: cajaGeneralValue, isSubtotal: true },
+            { item: '  Efectivo y equivalentes (Caja y Bancos)', isBold: true },
+            { item: '    Total efectivo disponible', amount: totalCashBalance+totalBankBalances, isSubtotal: true },
             ...cashDetailRows,
         ] : []),
         ...(hasReportValue(accountsReceivableValue) ? [{ item: '  Cuentas por Cobrar', amount: accountsReceivableValue }] : []),
@@ -555,7 +557,11 @@ const Reports = () => {
         endDate: effectiveEndDate,
     });
 
-    setReportData({ summary: summaryData, incomeStatement, balanceSheet, cashFlow, controls, historicalComparison: {assets:totalAssets,liabilities:totalLiabilities,equity:totalEquity,grossTangible:manualFixedAssetsValue+realEstatesValue} });
+    const documentary=buildDocumentaryReference({records:historicalStatements,companyId:activeCompany?.id,cutoff:effectiveEndDate,registered:{assets:totalAssets,liabilities:totalLiabilities,equity:totalEquity,ppe:manualFixedAssetsValue+realEstatesValue},consolidated:isConsolidated});
+    const balanceReference=documentaryRows(documentary);
+    const flowReference=historical?historicalFlowRows(documentary,cashFlow.initial):[];
+    const balanceTitle=documentary?'ESTADO DE SALDOS REGISTRADOS (PATRIMONIO POR CONCILIAR)':'BALANCE GENERAL';
+    setReportData({ summary: summaryData, incomeStatement, balanceSheet, cashFlow, controls, documentary,balanceReference,flowReference,balanceTitle,historicalComparison: {assets:totalAssets,liabilities:totalLiabilities,equity:totalEquity,grossTangible:manualFixedAssetsValue+realEstatesValue} });
   };
   
   const handleExportReport = (data, name) => { 
@@ -621,18 +627,18 @@ const Reports = () => {
               <style>
                   @media print {
                       @page { margin: 20mm; size: letter portrait; }
-                      body { font-family: 'Times New Roman', Times, serif; font-size: 12px; color: black; }
+                      body { font-family: Arial, Helvetica, sans-serif; font-size: 12px; color: black; }
                   }
-                  body { font-family: 'Times New Roman', Times, serif; font-size: 12px; color: black; padding: 20px; }
+                  body { font-family: Arial, Helvetica, sans-serif; font-size: 12px; color: black; padding: 20px; }
                   h1, h2, h3 { text-align: center; margin: 2px 0; font-size: 14px; font-weight: bold; }
                   .header { text-align: center; margin-bottom: 30px; font-weight: bold; font-size: 13px; line-height: 1.3; }
-                  .table { width: 100%; border-collapse: collapse; margin-bottom: 20px; }
+                  .reference { border: 1px solid #cbd5e1; padding: 8px; margin-top: 14px; page-break-inside: avoid; font-size: 10px; } .table { width: 100%; border-collapse: collapse; margin-bottom: 20px; }
                   .td { padding: 4px 0; vertical-align: bottom; }
                   .td-right { text-align: right; }
                   .border-bottom { border-bottom: 1px solid black; }
                   .border-bottom-double { border-bottom: 3px double black; }
                   .bold { font-weight: bold; }
-                  .signatures { display: flex; justify-content: space-between; margin-top: 80px; page-break-inside: avoid; }
+                  .signatures { display: flex; justify-content: space-between; margin-top: 35px; page-break-inside: avoid; }
                   .sig-box { text-align: center; width: 40%; font-size: 12px; }
                   .sig-line { border-top: 1px solid black; margin-bottom: 5px; }
               </style>
@@ -668,7 +674,7 @@ const Reports = () => {
                   <div class="header">
                       ${companyName}<br/>
                       ${companyNit}<br/>
-                      BALANCE GENERAL ${fechaCorte}
+                      ${reportData.balanceTitle||'BALANCE GENERAL'} ${fechaCorte}
                   </div>
                   <table class="table">
                       <tr><td class="td bold" colspan="2">ACTIVO</td></tr>
@@ -685,6 +691,7 @@ const Reports = () => {
                       
                       <tr><td class="td bold"><br/>TOTAL PASIVO + PATRIMONIO</td><td class="td td-right bold border-bottom-double"><br/>$ ${formatNum(totals?.liabilitiesAndEquity)}</td></tr>
                   </table>
+                  ${reportData.balanceReference?.length?'<div class="reference"><table class="table">'+renderItems(reportData.balanceReference)+'</table><p>Referencia documental: no se suma al balance registrado ni constituye certificación patrimonial.</p></div>':''}
               `;
           } else if (printType === 'pnl') {
               content = `
@@ -713,9 +720,10 @@ const Reports = () => {
                   <div class="header">
                       ${companyName}<br/>
                       ${companyNit}<br/>
-                      FLUJO DE EFECTIVO ${fechaCorte}
+                      ${reportData.controls?.hasRegisteredFlow===false?'FLUJO HISTÓRICO DOCUMENTADO AL '+effectiveEndDate:'FLUJO DE EFECTIVO REGISTRADO '+fechaCorte}
                   </div>
                   <table class="table">
+                      ${reportData.controls?.hasRegisteredFlow===false?'<tr><td colspan="2">No existe un período de movimientos posteriores al corte. Los saldos mostrados corresponden a la apertura registrada, no al flujo histórico.</td></tr>':''}
                       <tr><td class="td bold" colspan="2">Fuentes:</td></tr>
                       <tr><td class="td" style="padding-left:12px;">Disponible Inicial (Caja-Bancos)</td><td class="td td-right border-bottom">${formatNum(initial)}</td></tr>
                       <tr><td class="td bold" style="padding-left:12px;">Más: Entradas reales de efectivo del período</td><td class="td td-right bold border-bottom">${formatNum(totalSources)}</td></tr>
@@ -730,6 +738,7 @@ const Reports = () => {
                       <tr><td class="td bold" style="padding-left:12px;"><br/>Saldo Disponible</td><td class="td td-right bold border-bottom-double"><br/>${formatNum(final)}</td></tr>
                       <tr><td class="td bold" style="padding-left:12px;">Conciliación con Caja/Bancos</td><td class="td td-right bold">${Math.abs(reconciliationDifference || 0) < 0.01 ? 'OK' : `Diferencia ${formatNum(reconciliationDifference)}`}</td></tr>
                   </table>
+                  ${reportData.flowReference?.length?'<div class="reference"><h3>Antecedentes del flujo de efectivo</h3><table class="table">'+reportData.flowReference.filter(x=>x.amount!=null).map(x=>'<tr><td class="td">'+x.item+'</td><td class="td td-right">$ '+formatNum(x.amount)+'</td></tr>').join('')+'</table><p>Referencia histórica separada; no se suma al flujo actual.</p></div>':''}
               `;
           }
 
@@ -784,14 +793,15 @@ const Reports = () => {
               { Concepto: 'PATRIMONIO', Valor: null, __style: 'section' },
               ...toRows(equity),
               { Concepto: 'TOTAL PATRIMONIO', Valor: Number(totals?.equity || 0), __style: 'subtotal' },
-              { Concepto: 'TOTAL PASIVO + PATRIMONIO', Valor: Number(totals?.liabilitiesAndEquity || 0), __style: 'total' }
+              { Concepto: 'TOTAL PASIVO + PATRIMONIO', Valor: Number(totals?.liabilitiesAndEquity || 0), __style: 'total' },
+              ...toRows(reportData.balanceReference||[])
           ];
 
           exportProfessionalTable({
               fileName: `Balance_General_al_${effectiveEndDate}`,
               companyName: activeCompany?.name || 'ENTIDAD CONTABLE',
               nit: activeCompany?.doc || '',
-              title: 'BALANCE GENERAL',
+              title: reportData.balanceTitle||'BALANCE GENERAL',
               period: `AL ${effectiveEndDate}`,
               sheetName: 'Balance General',
               columns: [
@@ -804,7 +814,7 @@ const Reports = () => {
                   'BORRADOR: patrimonio calculado por diferencia; requiere conciliación independiente con libros y soportes.',
                   ...(reportData.controls?.scopeNote ? [reportData.controls.scopeNote] : []),
                   ...(reportData.controls?.coverage.issues || []),
-                  'La línea “Total Caja, Bancos y Aportes” corresponde al subtotal de disponibilidades e inversiones registradas.'
+                  'Los aportes son inversiones, no efectivo disponible.'
               ]
           });
           toast({ title: 'Excel profesional generado', description: 'Balance General exportado con estructura formal de revisión.' });
@@ -833,7 +843,8 @@ const Reports = () => {
                       : 'DIFERENCIA DE CONCILIACIÓN',
                   Valor: Number(reconciliationDifference || 0),
                   __style: Math.abs(Number(reconciliationDifference || 0)) < 0.01 ? 'success' : 'total'
-              }
+              },
+              ...(reportData.flowReference||[]).map(x=>({Concepto:x.item,Valor:x.amount??null,__style:x.isBold?'section':x.isSubtotal?'subtotal':''}))
           ];
 
           exportProfessionalTable({
@@ -841,7 +852,7 @@ const Reports = () => {
               companyName: activeCompany?.name || 'ENTIDAD CONTABLE',
               nit: activeCompany?.doc || '',
               title: 'FLUJO DE EFECTIVO REGISTRADO',
-              period: `DEL ${reportData.controls?.cashFlowStart||startDate} AL ${effectiveEndDate}`,
+              period: reportData.controls?.hasRegisteredFlow===false?`CORTE HISTÓRICO AL ${effectiveEndDate}; SIN MOVIMIENTOS POSTERIORES`:`DEL ${reportData.controls?.cashFlowStart||startDate} AL ${effectiveEndDate}`,
               sheetName: 'Flujo de Efectivo',
               columns: [
                   { key: 'Concepto', label: 'CONCEPTO / CUENTA', width: 60, type: 'text' },
