@@ -263,7 +263,7 @@ const FinancialReportsView = ({
       </section>
 
       <section className="grid grid-cols-2 gap-3 lg:grid-cols-4 lg:gap-4">
-        <KpiCard label="Ingresos operacionales" value={`$ ${money(reportData.summary.totalIncome)}`} hint="P&L" icon={ArrowUpRight} tone="emerald" />
+        <KpiCard label="Ingresos totales" value={`$ ${money(reportData.summary.totalIncome)}`} hint="P&L" icon={ArrowUpRight} tone="emerald" />
         <KpiCard label="Costos y gastos" value={`$ ${money(reportData.summary.totalExpenses)}`} hint="P&L" icon={ArrowDownRight} tone="rose" />
         <KpiCard label="Utilidad neta" value={signedMoney(reportData.summary.netProfit)} hint="Resultado" icon={TrendingUp} tone="blue" />
         <KpiCard label="Margen neto" value={Number(reportData.summary.profitMargin || 0).toLocaleString('es-CO')} suffix="%" hint="Rentabilidad" icon={Activity} tone="violet" />
@@ -334,7 +334,7 @@ const FinancialReportsView = ({
 
       <div className={`${mobileReport === 'cashflow' ? 'block' : 'hidden'} md:block`}>
         <ReportCard
-          title="Flujo de Efectivo"
+          title={reportData.controls?.historical? "Flujo de efectivo registrado desde "+reportData.controls.cashFlowStart : "Flujo de Efectivo"}
           eyebrow="Liquidez real"
           icon={Landmark}
           actions={<ExportActions onPdf={() => onPrint('cashflow')} onExcel={onExportCashFlow} />}

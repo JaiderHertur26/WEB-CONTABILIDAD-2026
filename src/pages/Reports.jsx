@@ -15,9 +15,12 @@ import { isValid, parseISO } from 'date-fns';
 import { createPrintTarget } from '@/lib/nativePrint';
 import { getCompanyScopeIds } from '@/lib/companyHierarchy';
 import FinancialReportsView from '@/components/reports/FinancialReportsView';
+import HistoricalReportPreview from '@/components/reports/HistoricalReportPreview';
+import { findHistoricalStatement, previewHistoricalConsolidation, consolidatedClassification, historicalMonthlyReport } from '@/lib/historicalReporting';
+import { summarizeResults, assessCoverage, resolveReportingAccount, resultTotals } from '@/lib/financialReportingControls';
 import { summarizePatrimonialAtCutoff, PATRIMONIAL_ASSET_TYPES } from '@/lib/patrimonialAssets';
 import { toAccountingDateInput } from '@/lib/accountingDate';
-import { resolveAccountForTransaction, getAccountPrefixForTransaction, getRecordCompanyId } from '@/lib/accountScope';
+import { resolveAccountForTransaction, getRecordCompanyId } from '@/lib/accountScope';
 
 const hasReportValue = value => Number.isFinite(Number(value)) && Math.abs(Number(value)) >= 0.005;
 const accountDisplay = (code, name, fallback = 'CUENTA CONTABLE') => {
@@ -30,6 +33,7 @@ const Reports = () => {
   const { activeCompany, companies, isConsolidated } = useCompany();
 
   const [transactions] = useCompanyData('transactions');
+  const [historicalStatements,,historyLoaded] = useCompanyData('historical_statements');
   const [accounts] = useCompanyData('accounts');
   const [bankAccounts] = useCompanyData('bankAccounts');
   const [initialBalance] = useCompanyData('initialBalance');
@@ -90,7 +94,7 @@ const Reports = () => {
   // esa apertura pertenece al año actual. Así Santa Cruz abre el 01/08/2026
   // a partir de los saldos recibidos al 31/07/2026, sin inventar enero-julio.
   useEffect(() => {
-      if (!activeCompany?.id) return;
+      if (!activeCompany?.id || !historyLoaded) return;
       const rangeKey = `${activeCompany.id}|${isConsolidated ? 'C' : 'N'}`;
       if (initializedRangeCompanyRef.current === rangeKey) return;
 
@@ -116,12 +120,13 @@ const Reports = () => {
           if (nextDay.startsWith(String(currentYear)) && nextDay > yearStart) suggestedStart = nextDay;
       }
 
-      setStartDate(suggestedStart);
+      const history=!isConsolidated&&findHistoricalStatement(historicalStatements,activeCompany.id,yearStart,todayDateKey);
+      setStartDate(history?yearStart:suggestedStart);
       setEndDate(todayDateKey);
       initializedRangeCompanyRef.current = rangeKey;
-  }, [activeCompany?.id, isConsolidated, initialBalance, bankAccounts, filterByCompany, todayDateKey]);
+  }, [activeCompany?.id, isConsolidated, initialBalance, bankAccounts, filterByCompany, todayDateKey, historicalStatements, historyLoaded]);
 
-  useEffect(() => { generateReportData(); }, [transactions, accounts, bankAccounts, initialBalance, cashAccounts, fixedAssets, realEstates, accountsReceivable, accountsPayable, inventory, startDate, effectiveEndDate, isConsolidated, filterByCompany]);
+  useEffect(() => { generateReportData(); }, [transactions, accounts, bankAccounts, initialBalance, cashAccounts, fixedAssets, realEstates, accountsReceivable, accountsPayable, inventory, startDate, effectiveEndDate, isConsolidated, filterByCompany, historicalStatements]);
 
   const generateReportData = () => {
     const safeParseFloat = (value) => { const parsed = parseFloat(value); return isNaN(parsed) ? 0 : parsed; };
@@ -194,156 +199,35 @@ const Reports = () => {
         return new Date().getFullYear();
     };
 
-    const getAccountPrefix = transaction =>
-        getAccountPrefixForTransaction(allAccounts, transaction);
-
-    const totalIncome = pnlTransactions.reduce((sum, t) => {
-        if (t.debitAccount && t.creditAccount) {
-            const crCode = String(t.creditAccount.code || '');
-            if (crCode.startsWith('4')) return sum + safeParseFloat(t.amount);
-            return sum;
-        }
-        if (t.isInternalTransfer) return sum;
-        
-        if (getAccountPrefix(t) === '4') {
-            return sum + (t.type === 'income' ? safeParseFloat(t.amount) : -safeParseFloat(t.amount));
-        }
-        return sum;
-    }, 0);
-
-    const totalCosts = pnlTransactions.reduce((sum, t) => {
-        if (t.debitAccount && t.creditAccount) {
-            const drCode = String(t.debitAccount.code || '');
-            if (['6', '7'].includes(drCode.charAt(0))) return sum + safeParseFloat(t.amount);
-            return sum;
-        }
-        if (t.isInternalTransfer) return sum;
-
-        if (['6', '7'].includes(getAccountPrefix(t))) {
-            return sum + (t.type === 'expense' ? safeParseFloat(t.amount) : -safeParseFloat(t.amount));
-        }
-        return sum;
-    }, 0);
-
-    const totalExpenses = pnlTransactions.reduce((sum, t) => {
-        if (t.debitAccount && t.creditAccount) {
-            const drCode = String(t.debitAccount.code || '');
-            if (drCode.startsWith('5')) return sum + safeParseFloat(t.amount);
-            return sum;
-        }
-        if (t.isInternalTransfer || t.isFixedAsset || t.isPurchase) return sum;
-
-        if (getAccountPrefix(t) === '5') {
-            return sum + (t.type === 'expense' ? safeParseFloat(t.amount) : -safeParseFloat(t.amount));
-        }
-        return sum;
-    }, 0);
-
-    const netProfit = totalIncome - totalCosts - totalExpenses;
-    const profitMargin = totalIncome > 0 ? ((netProfit / totalIncome) * 100).toFixed(2) : 0;
-    const summaryData = { totalIncome, totalExpenses: (totalCosts + totalExpenses), netProfit, profitMargin };
-    
-    const calculateTotalForCategory = (categoryName, classPrefix) => pnlTransactions.reduce((sum, t) => {
-        if (t.debitAccount && t.creditAccount) {
-            const amount = safeParseFloat(t.amount);
-            if (classPrefix === '4' && t.creditAccount.name?.trim().toUpperCase() === categoryName.trim().toUpperCase()) return sum + amount;
-            if (['5', '6', '7'].includes(classPrefix) && t.debitAccount.name?.trim().toUpperCase() === categoryName.trim().toUpperCase()) return sum + amount;
-            return sum;
-        }
-
-        if (t.category !== categoryName || t.isFixedAsset || t.isInternalTransfer || t.isPurchase) return sum;
-        const amount = safeParseFloat(t.amount);
-        if (classPrefix === '4') return sum + (t.type === 'income' ? amount : -amount);
-        if (['5', '6', '7'].includes(classPrefix)) return sum + (t.type === 'expense' ? amount : -amount);
-        return sum;
-    }, 0);
-
-    const incomeAccounts = allAccounts.filter(a => String(a.number).startsWith('4'));
-    const expenseAccounts = allAccounts.filter(a => String(a.number).startsWith('5'));
-    const costAccounts = allAccounts.filter(a => String(a.number).startsWith('6') || String(a.number).startsWith('7'));
-
-    const grossProfit = totalIncome - totalCosts;
-
-    const dynamicIncomes = {};
-    const dynamicCosts = {};
-    const dynamicExpenses = {};
-
-    pnlTransactions.forEach(t => {
-        const amount = safeParseFloat(t.amount);
-        if (amount === 0) return;
-
-        if (t.debitAccount && t.creditAccount) {
-            const drCode = String(t.debitAccount.code || '');
-            const crCode = String(t.creditAccount.code || '');
-            if (crCode.startsWith('4')) {
-                const name = accountDisplay(crCode, t.creditAccount.name || t.category, 'INGRESOS VARIOS');
-                dynamicIncomes[name] = (dynamicIncomes[name] || 0) + amount;
-            }
-            if (['6', '7'].includes(drCode.charAt(0))) {
-                const name = accountDisplay(drCode, t.debitAccount.name || t.category, 'COSTOS VARIOS');
-                dynamicCosts[name] = (dynamicCosts[name] || 0) + amount;
-            }
-            if (drCode.startsWith('5')) {
-                const name = accountDisplay(drCode, t.debitAccount.name || t.category, 'GASTOS VARIOS');
-                dynamicExpenses[name] = (dynamicExpenses[name] || 0) + amount;
-            }
-        } else {
-            if (t.isInternalTransfer || t.isFixedAsset || t.isPurchase) return;
-            let prefix = getAccountPrefix(t);
-            if (!prefix) prefix = t.type === 'income' ? '4' : (t.type === 'expense' ? '5' : null);
-            const matchedAccount = resolveAccountForTransaction(allAccounts, t);
-            const name = accountDisplay(matchedAccount?.number, t.category || (t.type === 'income' ? 'INGRESOS VARIOS' : 'GASTOS VARIOS'));
-            
-            if (prefix === '4') dynamicIncomes[name] = (dynamicIncomes[name] || 0) + (t.type === 'income' ? amount : -amount);
-            else if (['6', '7'].includes(prefix)) dynamicCosts[name] = (dynamicCosts[name] || 0) + (t.type === 'expense' ? amount : -amount);
-            else if (prefix === '5') dynamicExpenses[name] = (dynamicExpenses[name] || 0) + (t.type === 'expense' ? amount : -amount);
-        }
-    });
-
-    const formatPnlSection = (itemsObj, isNegative = false) => {
-        const rows = [];
-        for (const [key, value] of Object.entries(itemsObj)) {
-            if (Math.abs(value) > 0.01) {
-                const cleanKey = String(key || 'SIN CATEGORÍA').toUpperCase();
-                rows.push({
-                    item: `  ${cleanKey}`, 
-                    amount: isNegative ? -Math.abs(value) : value
-                });
-            }
-        }
-        return rows.sort((a, b) => a.item.localeCompare(b.item));
-    };
-
-    const incomeRows = formatPnlSection(dynamicIncomes, false);
-    const costRows = formatPnlSection(dynamicCosts, true);
-    const expenseRows = formatPnlSection(dynamicExpenses, true);
-
-    const incomeStatement = [
-        ...(incomeRows.length > 0 || hasReportValue(totalIncome) ? [
-            { item: 'INGRESOS OPERACIONALES', isBold: true },
-            ...incomeRows,
-            { item: 'Total Ingresos', amount: totalIncome, isSubtotal: true, isTopBorder: true },
-        ] : []),
-
-        ...(costRows.length > 0 || hasReportValue(totalCosts) ? [
-            { item: 'COSTOS DE VENTA', isBold: true },
-            ...costRows,
-            { item: 'Total Costos', amount: -totalCosts, isSubtotal: true, isTopBorder: true },
-        ] : []),
-
-        ...(incomeRows.length > 0 || costRows.length > 0 || hasReportValue(grossProfit) ? [
-            { item: 'UTILIDAD BRUTA', amount: grossProfit, isBold: true, isTopBorder: true },
-        ] : []),
-
-        ...(expenseRows.length > 0 || hasReportValue(totalExpenses) ? [
-            { item: 'GASTOS OPERACIONALES', isBold: true },
-            ...expenseRows,
-            { item: 'Total Gastos', amount: -totalExpenses, isSubtotal: true, isTopBorder: true },
-        ] : []),
-
-        { item: 'UTILIDAD NETA (Estado de Resultados)', amount: netProfit, isBold: true, isTotal: true },
+    const bookClassification = summarizeResults(pnlTransactions, t => resolveReportingAccount(allAccounts,t));
+    const history=!isConsolidated&&findHistoricalStatement(historicalStatements,activeCompany?.id,startDate,effectiveEndDate);
+    let historical=null,historyError=null;
+    if(history){try{historical=previewHistoricalConsolidation({statement:history,companyNit:activeCompany?.doc,start:startDate,end:effectiveEndDate,transactions:pnlTransactions,resolveAccount:t=>resolveReportingAccount(allAccounts,t)});}catch(e){historyError=e.message;}}
+    const classified=historical?consolidatedClassification(history,bookClassification):bookClassification;
+    const cashFlowStart=historical?historical.detailedStart:startDate;
+    const { operatingIncome, nonOperatingIncome, operatingExpense, nonOperatingExpense } = classified.totals;
+    const {income:totalIncome,expense:totalExpenses} = resultTotals(classified.totals);
+    const netProfit = classified.net;
+    const summaryData = { totalIncome, totalExpenses, netProfit, profitMargin: totalIncome > 0 ? ((netProfit/totalIncome)*100).toFixed(2) : 0 };
+    const coverage = assessCoverage({start:startDate,end:effectiveEndDate,openings:[...fInitialBalance,...fBankAccounts],transactions:pnlTransactions});
+    if(historical){coverage.issues=['Estado de resultados integra el histórico documentado hasta '+history.end+'. Caja y bancos conservan los saldos recibidos y los movimientos desde '+cashFlowStart+'.',...historical.issues];coverage.valid=false;}else if(historyError){coverage.issues.push(historyError);coverage.valid=false;}
+    const section = (title, key, sign) => [
+        {item:title,isBold:true},
+        ...classified.rows[key].filter(r=>Math.abs(r.amount)>=0.005).map(r=>({item:'  '+accountDisplay(r.code,r.name),amount:sign*r.amount})),
+        {item:'TOTAL '+title,amount:sign*classified.totals[key],isSubtotal:true,isTopBorder:true}
     ];
-    
+    const incomeStatement = [
+        ...section('INGRESOS OPERACIONALES','operatingIncome',1),
+        ...section('GASTOS Y COSTOS OPERACIONALES','operatingExpense',-1),
+        {item:'RESULTADO OPERACIONAL',amount:operatingIncome-operatingExpense,isSubtotal:true},
+        ...section('INGRESOS NO OPERACIONALES','nonOperatingIncome',1),
+        ...section('GASTOS NO OPERACIONALES','nonOperatingExpense',-1),
+        ...(classified.rows.unclassifiedIncome.length ? section('INGRESOS PENDIENTES DE CLASIFICACIÓN','unclassifiedIncome',1) : []),
+        ...(classified.rows.unclassifiedExpense.length ? section('GASTOS PENDIENTES DE CLASIFICACIÓN','unclassifiedExpense',-1) : []),
+        {item:'RESULTADO NETO DEL PERÍODO',amount:netProfit,isBold:true,isTotal:true},
+    ];
+    const controls = {classification:classified,coverage,historical:!!historical,cashFlowStart};
+
     const isAccountMatch = (targetId, accountIdOrString) => {
         if (!accountIdOrString) return false;
         if (accountIdOrString === targetId) return true;
@@ -464,7 +348,7 @@ const Reports = () => {
     const totalAssets = totalActivoCorriente + totalActivoNoCorriente; 
     const totalLiabilities = accountsPayableValue + otherLiabilitiesValue;
     const totalEquity = totalAssets - totalLiabilities; 
-    const retainedEquity = totalEquity - netProfit;
+    const retainedEquity = totalEquity - bookClassification.net;
 
     const mainCashAccount = allAccounts.find(account => String(account.number || '') === '11050501')
         || allAccounts.find(account => String(account.number || '').startsWith('1105'));
@@ -641,7 +525,7 @@ const Reports = () => {
 
     const equity = [
         ...(hasReportValue(retainedEquity) ? [{ item: '  Patrimonio Institucional (Inc. Utilidades Acum.)', amount: retainedEquity }] : []),
-        ...(hasReportValue(netProfit) ? [{ item: '  Utilidad del Ejercicio', amount: netProfit }] : []),
+        ...(hasReportValue(bookClassification.net) ? [{ item: '  Resultado de los movimientos registrados', amount: bookClassification.net }] : []),
     ];
 
     const balanceSheet = {
@@ -665,11 +549,11 @@ const Reports = () => {
         bankAccounts: fBankAccounts,
         cashAccounts: fCashAccounts,
         accounts: allAccounts,
-        startDate,
+        startDate:cashFlowStart,
         endDate: effectiveEndDate,
     });
 
-    setReportData({ summary: summaryData, incomeStatement, balanceSheet, cashFlow });
+    setReportData({ summary: summaryData, incomeStatement, balanceSheet, cashFlow, controls, historicalComparison: {assets:totalAssets,liabilities:totalLiabilities,equity:totalEquity,grossTangible:manualFixedAssetsValue+realEstatesValue} });
   };
   
   const handleExportReport = (data, name) => { 
@@ -696,7 +580,10 @@ const Reports = () => {
               rows,
               notes: [
                   'Cifras expresadas en pesos colombianos (COP).',
-                  'Los fondos de terceros y traslados internos no forman parte del resultado operacional.'
+                  'Los fondos de terceros y traslados internos no forman parte del resultado operacional.',
+                  'Documento para revisión del contador.',
+                  ...(reportData.controls?.coverage.issues || []),
+                  ...(reportData.controls?.classification.issues.length ? ['BORRADOR: existen movimientos pendientes de clasificación.'] : [])
               ]
           }); 
           toast({ title: 'Excel profesional generado', description: 'Estado de Resultados exportado con formato de revisión contable.' }); 
@@ -707,6 +594,9 @@ const Reports = () => {
 
   const handlePrintClick = (type) => {
       try {
+          if (reportData.controls && (!reportData.controls.coverage.valid || reportData.controls.classification.issues.length)) {
+              toast({ variant: 'destructive', title: 'Reporte pendiente de revisión', description: 'El periodo o la clasificación presenta alertas. Revise el control de integridad antes de certificar.' });
+          }
           setPrintType(type);
           setPrintConfigOpen(true);
       } catch (error) {
@@ -721,8 +611,8 @@ const Reports = () => {
           if (!printWindow) { toast({ variant: 'destructive', title: "Bloqueador", description: "Permite los pop-ups para imprimir." }); return; }
 
           const companyName = activeCompany?.name || ' ';
-          const companyNit = activeCompany?.doc ? `NIT: ${activeCompany.doc}` : 'NIT: 900.316.227-7';
-          const fechaCorte = printType === 'balance' ? `AL ${effectiveEndDate}` : `DEL ${startDate} AL ${effectiveEndDate}`;
+          const companyNit = activeCompany?.doc ? `NIT: ${activeCompany.doc}` : 'NIT: PENDIENTE';
+          const fechaCorte = printType === 'balance' ? `AL ${effectiveEndDate}` : `DEL ${printType==='cashflow'?(reportData.controls?.cashFlowStart||startDate):startDate} AL ${effectiveEndDate}`;
 
           const styles = `
               <style>
@@ -808,7 +698,7 @@ const Reports = () => {
                           const cleanName = rawName.trim().toUpperCase();
 
                           if (item.isBold && !item.amount && !item.isTotal) return `<tr><td class="td bold" colspan="2" style="padding-left: ${paddingLeft};"><br/>${cleanName}</td></tr>`;
-                          let amountStr = item.amount != null ? `$ ${formatNum(Math.abs(item.amount))}` : '';
+                          let amountStr = item.amount != null ? `$ ${formatNum(item.amount)}` : '';
                           let rowClass = item.isTotal || item.isSubtotal ? 'bold border-bottom-double' : '';
                           return `<tr><td class="td ${item.isBold ? 'bold' : ''}" style="padding-left: ${paddingLeft};">${cleanName}</td><td class="td td-right ${rowClass}">${amountStr}</td></tr>`;
                       }).join('')}
@@ -846,6 +736,7 @@ const Reports = () => {
               <head><title>Reporte_${printType}</title>${styles}</head>
               <body>
                   ${content}
+                  <p style="font-size:11px;">Documento sujeto a revisión del contador. ${reportData.controls && (!reportData.controls.coverage.valid || reportData.controls.classification.issues.length) ? 'BORRADOR: cobertura o clasificación pendiente de verificar.' : ''} El patrimonio requiere conciliación independiente con los libros y el registro patrimonial.</p>
                   <div class="signatures">
                       <div class="sig-box">
                           <div class="sig-line"></div>
@@ -907,6 +798,8 @@ const Reports = () => {
               rows,
               notes: [
                   'Cifras expresadas en pesos colombianos (COP).',
+                  'BORRADOR: patrimonio calculado por diferencia; requiere conciliación independiente con libros y soportes.',
+                  ...(reportData.controls?.coverage.issues || []),
                   'La línea “Total Caja, Bancos y Aportes” corresponde al subtotal de disponibilidades e inversiones registradas.'
               ]
           });
@@ -940,11 +833,11 @@ const Reports = () => {
           ];
 
           exportProfessionalTable({
-              fileName: `Flujo_de_Efectivo_${startDate}_al_${effectiveEndDate}`,
+              fileName: `Flujo_de_Efectivo_${reportData.controls?.cashFlowStart||startDate}_al_${effectiveEndDate}`,
               companyName: activeCompany?.name || 'ENTIDAD CONTABLE',
               nit: activeCompany?.doc || '',
-              title: 'FLUJO DE EFECTIVO',
-              period: `DEL ${startDate} AL ${effectiveEndDate}`,
+              title: 'FLUJO DE EFECTIVO REGISTRADO',
+              period: `DEL ${reportData.controls?.cashFlowStart||startDate} AL ${effectiveEndDate}`,
               sheetName: 'Flujo de Efectivo',
               columns: [
                   { key: 'Concepto', label: 'CONCEPTO / CUENTA', width: 60, type: 'text' },
@@ -953,7 +846,9 @@ const Reports = () => {
               rows,
               notes: [
                   'El flujo refleja movimientos reales de Caja y Bancos; traslados internos se presentan sin duplicar el efectivo.',
-                  'Los recursos de terceros pueden entrar y salir por Caja sin afectar la utilidad operacional.'
+                  'Los recursos de terceros pueden entrar y salir por Caja sin afectar la utilidad operacional.',
+                  'Documento para revisión; la conciliación interna no sustituye la conciliación contra extractos bancarios.',
+                  ...(reportData.controls?.coverage.issues || [])
               ]
           });
           toast({ title: 'Excel profesional generado', description: 'Flujo de Efectivo exportado con conciliación visible.' });
@@ -981,6 +876,28 @@ const Reports = () => {
         onExportCashFlow={handleExportCashFlow}
       />
 
+      {reportData.controls && (
+        <section className="mx-auto my-4 max-w-7xl rounded-2xl border border-slate-200 bg-white p-4 sm:p-6">
+          <h2 className="text-lg font-bold text-slate-900">Control de integridad y datos financieros para trámites</h2>
+          <p className="mt-1 text-sm text-slate-600">Periodo solicitado: {startDate} a {effectiveEndDate}. Los promedios solo se muestran para meses completos sin alertas de cobertura o clasificación. No constituyen certificación contable.</p>
+          <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          {Object.entries({operatingIncome:'Ingresos operacionales',operatingExpense:'Egresos operacionales',nonOperatingIncome:'Ingresos no operacionales',nonOperatingExpense:'Egresos no operacionales'}).map(([key,label])=>{
+            const value=reportData.controls.classification.totals[key];
+            const canAverage=reportData.controls.coverage.valid && !reportData.controls.classification.issues.length;
+            return <div key={key} className="rounded-xl bg-slate-50 p-3"><p className="text-xs font-semibold text-slate-600">{label}</p><p className="mt-2 font-mono text-lg font-bold text-slate-900">{value.toLocaleString('es-CO',{style:'currency',currency:'COP'})}</p><p className="mt-1 text-xs text-slate-600">{canAverage ? 'Promedio mensual: '+(value/reportData.controls.coverage.months).toLocaleString('es-CO',{style:'currency',currency:'COP'}) : 'Promedio pendiente de verificación'}</p></div>;
+          })}
+          </div>
+          <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950">
+            <p className="font-semibold">Revisión requerida antes de certificar</p>
+            <p>Contrastar patrimonio con los libros y el inventario recibido; el balance calculado por diferencia no es una conciliación independiente.</p>
+            {reportData.controls.coverage.issues.map((issue,i)=><p key={i} className="mt-2">{issue}</p>)}
+            {reportData.controls.classification.issues.length>0 && <details className="mt-2"><summary className="cursor-pointer font-semibold">{reportData.controls.classification.issues.length} comprobantes requieren revisión de cuenta o clasificación</summary><ul className="mt-2 space-y-2">{reportData.controls.classification.issues.map((issue,i)=><li key={i} className="rounded bg-white/70 p-2"><strong>{issue.category||'Movimiento'} · {issue.id||'Sin identificador'}</strong><p>{issue.reason}{issue.amount!=null?' · '+issue.amount.toLocaleString('es-CO',{style:'currency',currency:'COP'}):''}</p>{issue.candidateCodes?.length>0&&<p>Cuentas posibles: {issue.candidateCodes.join(', ')}. El grupo financiero se conserva; no se asigna un auxiliar sin respaldo.</p>}</li>)}</ul></details>}
+          </div>
+        </section>
+      )}
+
+      <HistoricalReportPreview key={activeCompany?.id||'none'} companyId={activeCompany?.id} nit={activeCompany?.doc} companyName={activeCompany?.name} consolidated={isConsolidated} start={startDate} end={effectiveEndDate} balance={reportData.historicalComparison} setStartDate={setStartDate} initialBalances={filterByCompany(initialBalance)} bankAccounts={filterByCompany(bankAccounts)} cashAccounts={filterByCompany(cashAccounts)} accounts={filterByCompany(accounts)} transactions={expandTransactionsByAllocation(filterByCompany(transactions).filter(t=>!['eliminado','anulado','cancelado','borrador'].includes(String(t.status||'').toLowerCase())))} />
+
       <Dialog open={printConfigOpen} onOpenChange={setPrintConfigOpen}>
         <DialogContent className="sm:max-w-md">
             <DialogHeader>
@@ -1007,7 +924,7 @@ const Reports = () => {
             </div>
             <DialogFooter>
                 <Button variant="outline" onClick={() => setPrintConfigOpen(false)}>Cancelar</Button>
-                <Button onClick={executePrint} className="bg-blue-600 hover:bg-blue-700 text-white">Generar PDF Oficial</Button>
+                <Button onClick={executePrint} className="bg-blue-600 hover:bg-blue-700 text-white">Generar PDF para revisión</Button>
             </DialogFooter>
         </DialogContent>
       </Dialog>

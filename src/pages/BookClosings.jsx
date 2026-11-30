@@ -1,5 +1,7 @@
+import { findHistoricalStatement, previewHistoricalConsolidation, consolidatedClassification, historicalMonthlyReport } from '@/lib/historicalReporting';
 import { parseAccountingDate, getAccountingYear, accountingDateValue } from '@/lib/accountingDate';
 import { getMonthlyClosing, isFiscalYearClosed } from '@/lib/accountingPeriod';
+import { summarizeResults, assessCoverage, resolveReportingAccount, resultTotals, summarizeMonthlyResults, reportDateKey } from '@/lib/financialReportingControls';
 import React, { useState, useEffect } from 'react';
 import { Helmet } from 'react-helmet';
 import { motion } from 'framer-motion';
@@ -49,6 +51,15 @@ import { es } from 'date-fns/locale';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 
+const resultSections = [
+  ['operatingIncome','INGRESOS OPERACIONALES'],
+  ['operatingExpense','GASTOS Y COSTOS OPERACIONALES'],
+  ['nonOperatingIncome','INGRESOS NO OPERACIONALES'],
+  ['nonOperatingExpense','GASTOS NO OPERACIONALES'],
+  ['unclassifiedIncome','INGRESOS PENDIENTES DE CLASIFICACIÓN'],
+  ['unclassifiedExpense','GASTOS PENDIENTES DE CLASIFICACIÓN']
+];
+const classificationSummaryHtml = report => '<table style="width:100%;border-collapse:collapse;margin:10px 0;"><tbody>'+resultSections.filter(([key])=>!key.startsWith('unclassified')||report.classified.rows[key].length).map(([key,label])=>'<tr><td style="padding:4px;border:1px solid #ddd;">'+label+'</td><td style="padding:4px;border:1px solid #ddd;text-align:right;">$ '+report.classified.totals[key].toLocaleString('es-CO',{minimumFractionDigits:2,maximumFractionDigits:2})+'</td></tr>').join('')+'</tbody></table>';
 const hasClosingValue = value => Number.isFinite(Number(value)) && Math.abs(Number(value)) >= 0.005;
 const closingAccountDisplay = (code, name, fallback = 'CUENTA CONTABLE') => {
     const cleanCode = String(code || '').trim();
@@ -80,6 +91,7 @@ const BookClosings = () => {
 
     const [report, setReport] = useState(null);
     const [transactions] = useCompanyData('transactions');
+    const [historicalStatements] = useCompanyData('historical_statements');
     const [accounts] = useCompanyData('accounts');
     const [bankAccounts] = useCompanyData('bankAccounts');
     const [cashAccounts] = useCompanyData('cash_accounts');
@@ -170,41 +182,40 @@ const BookClosings = () => {
 
         const { start, end } = calculateRange();
 
-        if (!isValid(start) || !isValid(end)) {
+        if (!isValid(start) || !isValid(end) || start>end || format(end,'yyyy-MM-dd')>format(new Date(),'yyyy-MM-dd')) {
             toast({ variant: 'destructive', title: "Error de fechas", description: "Las fechas seleccionadas no son válidas." });
             return;
         }
 
         const allRelevantBase = transactions.filter(t => {
             if (!isRelevantCompany(t)) return false;
-            const dateObj = parseAccountingDate(t.date);
-            const userTimezoneOffset = dateObj.getTimezoneOffset() * 60000;
-            const adjustedDate = new Date(dateObj.getTime() + userTimezoneOffset);
+            const key=reportDateKey(t.date);
             const isValidStatus = !['eliminado', 'anulado', 'cancelado', 'borrador'].includes(String(t.status || '').toLowerCase());
-            return isWithinInterval(adjustedDate, { start, end }) && isValidStatus;
+            return key>=format(start,'yyyy-MM-dd') && key<=format(end,'yyyy-MM-dd') && isValidStatus;
         });
         const allRelevant = expandTransactionsByAllocation(allRelevantBase);
 
         allRelevant.sort((a, b) => accountingDateValue(a.date) - accountingDateValue(b.date));
 
-        let totalIncome = 0;
-        let totalExpense = 0;
         let tercerosIn = 0;
         let tercerosOut = 0;
         let capitalizacion = 0;
-
-        const incomeMap = {};
-        const expenseMap = {};
         const tercerosInMap = {};
         const tercerosOutMap = {};
-
-        // 1. INTELIGENCIA PARA LA TABLA MENSUAL
-        const monthlySummary = Array.from({ length: 12 }, (_, i) => ({
-            mes: months[i].toUpperCase(),
-            ingresos: 0,
-            gastos: 0,
-            utilidad: 0
-        }));
+        const scopedAccounts=(accounts||[]).filter(isRelevantCompany);
+        const resolver=t=>resolveReportingAccount(scopedAccounts,t);
+        const bookClassification=summarizeResults(allRelevant,resolver);
+        const history=!isConsolidated&&findHistoricalStatement(historicalStatements,activeCompany?.id,format(start,'yyyy-MM-dd'),format(end,'yyyy-MM-dd'));
+        let historical=null,historyError=null,historyMonths=null;
+        if(history){try{historical=previewHistoricalConsolidation({statement:history,companyNit:activeCompany?.doc,start:format(start,'yyyy-MM-dd'),end:format(end,'yyyy-MM-dd'),transactions:allRelevant,resolveAccount:resolver});historyMonths=historicalMonthlyReport({statement:history,companyNit:activeCompany?.doc,start:format(start,'yyyy-MM-dd'),end:format(end,'yyyy-MM-dd'),transactions:allRelevant,resolveAccount:resolver});}catch(e){historical=null;historyError=e.message;}}
+        const classified=historical?consolidatedClassification(history,bookClassification):bookClassification;
+        const {income:totalIncome,expense:totalExpense}=resultTotals(classified.totals);
+        const incomeMap=Object.fromEntries(['operatingIncome','nonOperatingIncome','unclassifiedIncome'].flatMap(k=>classified.rows[k].map(row=>[closingAccountDisplay(row.code,row.name),row.amount])));
+        const expenseMap=Object.fromEntries(['operatingExpense','nonOperatingExpense','unclassifiedExpense'].flatMap(k=>classified.rows[k].map(row=>[closingAccountDisplay(row.code,row.name),row.amount])));
+        const activeMonthlySummary=(historical?historyMonths:summarizeMonthlyResults(allRelevant,resolver)).map(m=>({mes:months[Number(m.month.slice(5))-1].toUpperCase()+' '+m.month.slice(0,4)+(m.origin==='Histórico documentado'?' (histórico)':''),ingresos:m.income,gastos:m.expense,utilidad:m.net}));
+        const coverage=assessCoverage({start:format(start,'yyyy-MM-dd'),end:format(end,'yyyy-MM-dd'),openings:[...(initialBalance||[]),...(bankAccounts||[])].filter(isRelevantCompany),transactions:allRelevant,requireFullMonths:activeTab==='year'||activeTab==='month'});
+        const controlNotes=[...(historical?['Incluye información histórica documentada hasta '+history.end+'. El detalle de comprobantes y el flujo corresponden exclusivamente a los movimientos registrados desde '+historical.detailedStart+'.',...historical.issues]:coverage.issues),...(historyError?[historyError]:[]),...(classified.issues.length?['Existen '+classified.issues.length+' movimientos pendientes de revisión contable.']:[])];
+        const reviewLabel=controlNotes.length?'BORRADOR - COBERTURA O CLASIFICACIÓN PENDIENTE':'INFORMATIVO - SUJETO A REVISIÓN CONTABLE';
 
         // 2. CLASIFICACIÓN DEL ESTADO DE RESULTADOS (P&L) Y CONCILIACIONES
         allRelevant.forEach(t => {
@@ -212,11 +223,6 @@ const BookClosings = () => {
 
             const amount = parseFloat(t.amount || 0);
             
-            const dateObj = parseAccountingDate(t.date);
-            const userTimezoneOffset = dateObj.getTimezoneOffset() * 60000;
-            const adjustedDate = new Date(dateObj.getTime() + userTimezoneOffset);
-            const mIndex = adjustedDate.getMonth();
-
             // Identificamos explícitamente si es un puente o cruce
             const catUpper = String(t.category || '').toUpperCase();
             const drUpper = String(t.debitAccount?.name || '').toUpperCase();
@@ -234,26 +240,6 @@ const BookClosings = () => {
                 const crCode = String(t.creditAccount.code || '');
                 const drPrefix = drCode.charAt(0);
                 const crPrefix = crCode.charAt(0);
-
-                // BLOQUEO: Solo suma a Ingresos/Gastos Operativos si NO es puente/cruce
-                if (!isPuenteOCruce) {
-                    if (crPrefix === '4') { 
-                        totalIncome += amount;
-                        const incomeLabel = closingAccountDisplay(crCode, t.creditAccount.name || t.category, 'INGRESOS');
-                        incomeMap[incomeLabel] = (incomeMap[incomeLabel] || 0) + amount;
-                        monthlySummary[mIndex].ingresos += amount;
-                    }
-                    
-                    if (['5', '6', '7', '4'].includes(drPrefix)) { 
-                        totalExpense += amount;
-                        const baseExpenseName = drPrefix === '4'
-                            ? `${t.debitAccount.name || t.category || 'INGRESOS'} (SALIDA/DÉBITO)`
-                            : (t.debitAccount.name || t.category || 'GASTOS');
-                        const expenseName = closingAccountDisplay(drCode, baseExpenseName, 'GASTOS');
-                        expenseMap[expenseName] = (expenseMap[expenseName] || 0) + amount; 
-                        monthlySummary[mIndex].gastos += amount;
-                    }
-                }
 
                 if (crPrefix === '2') {
                     tercerosIn += amount;
@@ -287,26 +273,6 @@ const BookClosings = () => {
                 prefix = t.type === 'income' ? '4' : '5';
             }
             
-            // BLOQUEO: Solo suma a Ingresos/Gastos Operativos si NO es puente/cruce
-            if (!isPuenteOCruce) {
-                const accountLabel = closingAccountDisplay(accountObj?.number, accountObj?.name || t.category, t.type === 'income' ? 'INGRESOS' : 'GASTOS');
-                if (prefix === '4') {
-                    if (t.type === 'income') {
-                        totalIncome += amount;
-                        incomeMap[accountLabel] = (incomeMap[accountLabel] || 0) + amount;
-                        monthlySummary[mIndex].ingresos += amount;
-                    } else {
-                        totalExpense += amount;
-                        expenseMap[accountLabel] = (expenseMap[accountLabel] || 0) + amount;
-                        monthlySummary[mIndex].gastos += amount;
-                    }
-                } else if (['5', '6', '7'].includes(prefix)) {
-                    totalExpense += amount;
-                    expenseMap[accountLabel] = (expenseMap[accountLabel] || 0) + amount;
-                    monthlySummary[mIndex].gastos += amount;
-                }
-            }
-
             if (prefix === '2' || isPuenteOCruce) {
                 const accName = closingAccountDisplay(
                     accountObj?.number,
@@ -329,11 +295,6 @@ const BookClosings = () => {
                 }
             }
         });
-
-        monthlySummary.forEach(m => m.utilidad = m.ingresos - m.gastos);
-        const activeMonthlySummary = monthlySummary.filter(m =>
-            hasClosingValue(m.ingresos) || hasClosingValue(m.gastos) || hasClosingValue(m.utilidad)
-        );
 
         const sortMap = (map) => Object.entries(map)
             .map(([name, total]) => ({ name, total }))
@@ -506,7 +467,7 @@ const BookClosings = () => {
                 return String(a.id || '').localeCompare(String(b.id || ''));
             });
 
-        const accountingBalance = totalIncome - totalExpense;
+        const accountingBalance = classified.net;
         const contributionMovement = calculateInvestmentMovement({
             transactions: allRelevantBase,
             bankAccounts: bankAccounts || [],
@@ -516,6 +477,7 @@ const BookClosings = () => {
 
         setReport({
             period: { start, end },
+            classified, coverage, controlNotes, reviewLabel, reportTab:activeTab, bookNet:bookClassification.net, historicalIncluded:!!historical,
             totalIncome,
             totalExpense,
             balance: accountingBalance,
@@ -529,26 +491,26 @@ const BookClosings = () => {
             conciliacion: { tercerosIn, tercerosOut, capitalizacion, tercerosList }
         });
 
-        toast({ title: "Cierre Generado", description: "Movimientos detallados y procesados correctamente." });
+        toast({ title: "Cierre Generado", description: controlNotes.length ? 'Acta informativa: existen alertas pendientes de revisión.' : 'Movimientos procesados. Requiere revisión contable.' });
     };
 
     const handleExport = () => {
         if (!report) return;
 
         const fileName = `Acta_Cierre_${format(report.period.start, 'yyyy-MM-dd')}_al_${format(report.period.end, 'yyyy-MM-dd')}`;
-        const periodText = `DEL ${format(report.period.start, 'dd/MM/yyyy')} AL ${format(report.period.end, 'dd/MM/yyyy')}`;
+        const periodText = `DEL ${format(report.period.start, 'dd/MM/yyyy')} AL ${format(report.period.end, 'dd/MM/yyyy')} | ${report.reviewLabel}`;
 
         const summaryRows = [
             { Concepto: 'RESUMEN GENERAL', Ingresos: null, Gastos: null, Resultado: null, __style: 'section' },
             ...(hasClosingValue(report.totalIncome) ? [{
-                Concepto: 'TOTAL INGRESOS OPERATIVOS',
+                Concepto: 'TOTAL INGRESOS CONTABLES',
                 Ingresos: Number(report.totalIncome || 0),
                 Gastos: null,
                 Resultado: null,
                 __style: 'subtotal'
             }] : []),
             ...(hasClosingValue(report.totalExpense) ? [{
-                Concepto: 'TOTAL GASTOS OPERATIVOS',
+                Concepto: 'TOTAL GASTOS CONTABLES',
                 Ingresos: null,
                 Gastos: Number(report.totalExpense || 0),
                 Resultado: null,
@@ -567,17 +529,12 @@ const BookClosings = () => {
         ];
 
         const pnlRows = [
-            ...((report.incomeByCategory || []).length > 0 ? [
-                { Concepto: 'INGRESOS OPERACIONALES', Valor: null, __style: 'section' },
-                ...(report.incomeByCategory || []).map(item => ({ Concepto: item.name, Valor: Number(item.total || 0) })),
-                { Concepto: 'TOTAL INGRESOS', Valor: Number(report.totalIncome || 0), __style: 'total' },
-            ] : []),
-            ...((report.expenseByCategory || []).length > 0 ? [
-                { Concepto: 'GASTOS OPERACIONALES', Valor: null, __style: 'section' },
-                ...(report.expenseByCategory || []).map(item => ({ Concepto: item.name, Valor: Number(item.total || 0) })),
-                { Concepto: 'TOTAL GASTOS', Valor: Number(report.totalExpense || 0), __style: 'subtotal' },
-            ] : []),
-            { Concepto: 'UTILIDAD / PÉRDIDA', Valor: Number(report.balance || 0), __style: 'total' }
+            ...resultSections.filter(([key])=>!key.startsWith('unclassified')||report.classified.rows[key].length).flatMap(([key,label])=>[
+                {Concepto:label,Valor:null,__style:'section'},
+                ...report.classified.rows[key].filter(row=>hasClosingValue(row.amount)).map(row=>({Concepto:closingAccountDisplay(row.code,row.name),Valor:row.amount})),
+                {Concepto:'TOTAL '+label,Valor:report.classified.totals[key],__style:'subtotal'}
+            ]),
+            {Concepto:'RESULTADO NETO',Valor:report.balance,__style:'total'}
         ];
 
         const netThirdParties = Number(report.conciliacion?.tercerosIn || 0) - Number(report.conciliacion?.tercerosOut || 0);
@@ -745,7 +702,7 @@ const BookClosings = () => {
                     rows: detailRows,
                     summaryRows: [
                         {
-                            Descripción: 'TOTALES OPERATIVOS DEL PERÍODO',
+                            Descripción: 'TOTALES CONTABLES DEL PERÍODO',
                             Ingreso: Number(report.totalIncome || 0),
                             Egreso: Number(report.totalExpense || 0),
                             __style: 'total'
@@ -823,10 +780,13 @@ const BookClosings = () => {
                 </style>
             </head>
             <body>
+                <p style="font-size:11px;text-align:center;font-weight:bold;">${report.reviewLabel}</p>
+                ${report.controlNotes.map(note=>`<p style="font-size:10px;">${note}</p>`).join('')}
+                ${classificationSummaryHtml(report)}
                 <div class="header">
-                    <h1>${activeCompany?.name || 'PARROQUIA PADRE MISERICORDIOSO'}</h1>
-                    <p>NIT: ${activeCompany?.doc || '802012765'}</p>
-                    <p>${activeCompany?.address || 'CRA 9G # 77 - 42'} - Tel: ${activeCompany?.phone || '3167630763'}</p>
+                    <h1>${activeCompany?.name || 'ENTIDAD NO IDENTIFICADA'}</h1>
+                    <p>NIT: ${activeCompany?.doc || 'PENDIENTE'}</p>
+                    <p>${activeCompany?.address || 'DIRECCIÓN PENDIENTE'} - Tel: ${activeCompany?.phone || 'PENDIENTE'}</p>
                 </div>
                 
                 <div class="title">ACTA DE CIERRE CONTABLE</div>
@@ -834,11 +794,11 @@ const BookClosings = () => {
 
                 <div class="summary-box">
                     <div class="summary-item">
-                        <div class="summary-label">Total Ingresos Operativos</div>
+                        <div class="summary-label">Total Ingresos Contables</div>
                         <div class="summary-value" style="color: #16a34a;">$${report.totalIncome.toLocaleString('es-ES', { minimumFractionDigits: 2 })}</div>
                     </div>
                     <div class="summary-item">
-                        <div class="summary-label">Total Gastos Operativos</div>
+                        <div class="summary-label">Total Gastos Contables</div>
                         <div class="summary-value" style="color: #dc2626;">$${report.totalExpense.toLocaleString('es-ES', { minimumFractionDigits: 2 })}</div>
                     </div>
                     <div class="summary-item">
@@ -981,17 +941,17 @@ const BookClosings = () => {
         if (!report) return;
 
         const { start, end } = report.period;
-        const periodText = `DEL ${format(start, 'dd/MM/yyyy')} AL ${format(end, 'dd/MM/yyyy')}`;
+        const periodText = `DEL ${format(start, 'dd/MM/yyyy')} AL ${format(end, 'dd/MM/yyyy')} | ${report.reviewLabel}`;
         const netThirdParties = Number(report.conciliacion?.tercerosIn || 0) - Number(report.conciliacion?.tercerosOut || 0);
 
         const executiveRows = [
             ...(hasClosingValue(report.totalIncome) ? [{
-                Indicador: 'INGRESOS OPERATIVOS',
+                Indicador: 'INGRESOS CONTABLES',
                 Valor: Number(report.totalIncome || 0),
                 __style: 'subtotal'
             }] : []),
             ...(hasClosingValue(report.totalExpense) ? [{
-                Indicador: 'GASTOS OPERATIVOS',
+                Indicador: 'GASTOS CONTABLES',
                 Valor: Number(report.totalExpense || 0),
                 __style: 'subtotal'
             }] : []),
@@ -1065,7 +1025,7 @@ const BookClosings = () => {
                     ],
                     rows: executiveRows,
                     notes: [
-                        'El resultado operativo excluye movimientos puente de terceros y traslados internos.',
+                        'El resultado contable distingue actividad operacional y no operacional; los fondos de terceros y traslados internos no son ingresos propios.',
                         'El saldo neto de terceros debe revisarse con los respectivos soportes y remisiones.'
                     ]
                 },
@@ -1252,7 +1212,7 @@ const BookClosings = () => {
             return sum + getOutstandingBalance(p, endStr);
         }, 0);
 
-        const balanceNetProfit = report.balance;
+        const balanceNetProfit = report.bookNet ?? report.balance;
         const totalActivoCorriente = cajaGeneralValue + accountsReceivableValue + anticiposValue + otherAssetsValue;
         const totalActivoNoCorriente = intangiblesValue + construccionesValue + realEstatesValue + manualFixedAssetsValue + inventoryValue + depreciacionAcumuladaValue + amortizacionAcumuladaValue;
         const totalAssets = totalActivoCorriente + totalActivoNoCorriente;
@@ -1290,7 +1250,7 @@ const BookClosings = () => {
             equity: [
                 { item: 'PATRIMONIO', isBold: true },
                 { item: '  Patrimonio Institucional (Inc. Utilidades Acum.)', amount: retainedEquity },
-                { item: '  Utilidad del Ejercicio', amount: balanceNetProfit }
+                { item: report.historicalIncluded ? '  Resultado de los movimientos registrados' : '  Utilidad del Ejercicio', amount: balanceNetProfit }
             ],
             totals: {
                 assets: totalAssets,
@@ -1323,7 +1283,7 @@ const BookClosings = () => {
                 `<tr><td>Patrimonio institucional</td><td>$ ${fmtMoney(retainedEquity)}</td></tr>`
             ] : []),
             ...(hasClosingValue(balanceNetProfit) ? [
-                `<tr><td>Utilidad del ejercicio</td><td>$ ${fmtMoney(balanceNetProfit)}</td></tr>`
+                `<tr><td>${report.historicalIncluded ? "Resultado de los movimientos registrados" : "Utilidad del ejercicio"}</td><td>$ ${fmtMoney(balanceNetProfit)}</td></tr>`
             ] : []),
             `<tr class="total"><td>Total pasivo + patrimonio</td><td>$ ${fmtMoney(balanceGeneral.totals.liabilitiesAndEquity)}</td></tr>`
         ].join('');
@@ -1417,6 +1377,9 @@ const BookClosings = () => {
                 </style>
             </head>
             <body>
+                <p style="font-size:11px;text-align:center;font-weight:bold;">${report.reviewLabel}</p>
+                ${report.controlNotes.map(note=>`<p style="font-size:10px;">${note}</p>`).join('')}
+                ${classificationSummaryHtml(report)}
                 <div class="header">
                     <h1>${activeCompany?.name || 'PARROQUIA SANTA CRUZ'}</h1>
                     <p>NIT: ${activeCompany?.doc || '900316227'}</p>
@@ -1521,7 +1484,7 @@ const BookClosings = () => {
                 </div>
 
                 <div class="signatures">
-                    <div class="sig"><div class="sig-name">${signatures.elaborado || 'JAIDER MIGUEL HERRERA TURIZO'}</div>Elaborado por</div>
+                    <div class="sig"><div class="sig-name">${signatures.elaborado || ' '}</div>Elaborado por</div>
                     <div class="sig"><div class="sig-name">${signatures.revisado || ' '}</div>Revisado / Aprobado por</div>
                 </div>
 
@@ -1550,14 +1513,15 @@ const months = [
 
     const getOfficialStatus = () => {
         if (!report) return null;
-        if (activeTab === 'month') {
+        if (report.controlNotes?.length) return {official:false,label:report.reviewLabel,seal:''};
+        if (report.reportTab === 'month') {
             const periodEnd = format(report.period.end, 'yyyy-MM-dd');
             const monthly = getMonthlyClosing(periodEnd, monthlyClosings);
             return monthly
                 ? { official: true, label: `MES OFICIALIZADO · ${monthly.period}`, seal: monthly.seal || monthly.hash || '' }
                 : { official: false, label: 'ACTA INFORMATIVA · MES NO OFICIALIZADO', seal: '' };
         }
-        if (activeTab === 'year') {
+        if (report.reportTab === 'year') {
             const year = String(report.period.end.getFullYear());
             const closed = isFiscalYearClosed(`${year}-12-31`, fiscalYears);
             return closed
@@ -1626,6 +1590,12 @@ const months = [
             return;
         }
 
+        const yearCoverage=assessCoverage({start:year+'-01-01',end:year+'-12-31',openings:[...(initialBalance||[]),...(bankAccounts||[])].filter(isRelevantCompany),transactions:validYearTransactions});
+        const yearResults=summarizeResults(expandTransactionsByAllocation(validYearTransactions),t=>resolveReportingAccount((accounts||[]).filter(isRelevantCompany),t));
+        if(yearCoverage.issues.length||yearResults.issues.length){
+            toast({variant:'destructive',title:'Vigencia pendiente de conciliación',description:yearCoverage.issues[0]||'Existen movimientos sin clasificación contable. Revise los comprobantes antes del cierre.'});
+            return;
+        }
         const confirmed = window.confirm(
             `CERRAR VIGENCIA ${year}\n\n` +
             `Meses con movimiento oficializados: ${movementPeriods.length}.\n` +
@@ -1831,13 +1801,21 @@ const months = [
 
                         </div>
 
+                        <div className="rounded-xl border border-slate-200 bg-white p-4">
+                            <h3 className="font-semibold text-slate-900">Clasificación contable y cobertura</h3>
+                            <p className="text-sm text-slate-600">{report.reviewLabel}</p>
+                            <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                                {Object.entries({operatingIncome:'Ingresos operacionales',operatingExpense:'Egresos operacionales',nonOperatingIncome:'Ingresos no operacionales',nonOperatingExpense:'Egresos no operacionales'}).map(([key,label])=><div key={key} className="rounded-lg bg-slate-50 p-3"><p className="text-xs text-slate-600">{label}</p><p className="font-mono font-semibold">{report.classified.totals[key].toLocaleString('es-CO',{style:'currency',currency:'COP'})}</p></div>)}
+                            </div>
+                            {report.controlNotes.map((note,i)=><p key={i} className="mt-2 text-sm text-amber-800">{note}</p>)}
+                        </div>
                         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-6">
                             <div className="bg-gradient-to-br from-green-50 to-emerald-50 p-6 rounded-xl border border-green-100 shadow-sm print:shadow-none print:border-slate-300">
                                 <div className="flex items-center justify-between mb-4">
                                     <div className="bg-green-100 p-2 rounded-lg print:bg-transparent"><TrendingUp className="w-6 h-6 text-green-600 print:text-black" /></div>
                                     <span className="text-xs font-semibold text-green-600 bg-green-100 px-2 py-1 rounded-full print:bg-transparent print:border print:border-black print:text-black">Ingresos</span>
                                 </div>
-                                <p className="text-slate-600 text-sm font-medium">Total Ingresos Operativos</p>
+                                <p className="text-slate-600 text-sm font-medium">Total Ingresos Contables</p>
                                 <p className="text-3xl font-bold text-slate-900 mt-1">${report.totalIncome.toLocaleString('es-ES', { minimumFractionDigits: 2 })}</p>
                             </div>
 
@@ -1846,7 +1824,7 @@ const months = [
                                     <div className="bg-red-100 p-2 rounded-lg print:bg-transparent"><TrendingDown className="w-6 h-6 text-red-600 print:text-black" /></div>
                                     <span className="text-xs font-semibold text-red-600 bg-red-100 px-2 py-1 rounded-full print:bg-transparent print:border print:border-black print:text-black">Egresos</span>
                                 </div>
-                                <p className="text-slate-600 text-sm font-medium">Total Gastos Operativos</p>
+                                <p className="text-slate-600 text-sm font-medium">Total Gastos Contables</p>
                                 <p className="text-3xl font-bold text-slate-900 mt-1">${report.totalExpense.toLocaleString('es-ES', { minimumFractionDigits: 2 })}</p>
                             </div>
 
@@ -1949,7 +1927,7 @@ const months = [
                                                 </div>
                                                 <span className="font-bold text-slate-900">${item.total.toLocaleString('es-ES', { minimumFractionDigits: 2 })}</span>
                                             </div>
-                                        )) : <div className="p-6 text-center text-slate-400 text-sm">No hubo ingresos operativos.</div>}
+                                        )) : <div className="p-6 text-center text-slate-400 text-sm">No hubo ingresos contables.</div>}
                                     </div>
                                 </div>
 
@@ -1966,7 +1944,7 @@ const months = [
                                                 </div>
                                                 <span className="font-bold text-slate-900">${item.total.toLocaleString('es-ES', { minimumFractionDigits: 2 })}</span>
                                             </div>
-                                        )) : <div className="p-6 text-center text-slate-400 text-sm">No hubo gastos operativos.</div>}
+                                        )) : <div className="p-6 text-center text-slate-400 text-sm">No hubo gastos contables.</div>}
                                     </div>
                                 </div>
                             </div>
