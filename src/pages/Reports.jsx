@@ -34,6 +34,7 @@ const Reports = () => {
 
   const [transactions] = useCompanyData('transactions');
   const [historicalStatements,,historyLoaded] = useCompanyData('historical_statements');
+  const [reportingAssociations] = useCompanyData('reporting_account_associations');
   const [accounts] = useCompanyData('accounts');
   const [bankAccounts] = useCompanyData('bankAccounts');
   const [initialBalance] = useCompanyData('initialBalance');
@@ -126,7 +127,7 @@ const Reports = () => {
       initializedRangeCompanyRef.current = rangeKey;
   }, [activeCompany?.id, isConsolidated, initialBalance, bankAccounts, filterByCompany, todayDateKey, historicalStatements, historyLoaded]);
 
-  useEffect(() => { generateReportData(); }, [transactions, accounts, bankAccounts, initialBalance, cashAccounts, fixedAssets, realEstates, accountsReceivable, accountsPayable, inventory, startDate, effectiveEndDate, isConsolidated, filterByCompany, historicalStatements]);
+  useEffect(() => { generateReportData(); }, [transactions, accounts, bankAccounts, initialBalance, cashAccounts, fixedAssets, realEstates, accountsReceivable, accountsPayable, inventory, startDate, effectiveEndDate, isConsolidated, filterByCompany, historicalStatements, reportingAssociations]);
 
   const generateReportData = () => {
     const safeParseFloat = (value) => { const parsed = parseFloat(value); return isNaN(parsed) ? 0 : parsed; };
@@ -199,10 +200,10 @@ const Reports = () => {
         return new Date().getFullYear();
     };
 
-    const bookClassification = summarizeResults(pnlTransactions, t => resolveReportingAccount(allAccounts,t));
+    const bookClassification = summarizeResults(pnlTransactions, t => resolveReportingAccount(allAccounts,t,reportingAssociations));
     const history=!isConsolidated&&findHistoricalStatement(historicalStatements,activeCompany?.id,startDate,effectiveEndDate);
     let historical=null,historyError=null;
-    if(history){try{historical=previewHistoricalConsolidation({statement:history,companyNit:activeCompany?.doc,start:startDate,end:effectiveEndDate,transactions:pnlTransactions,resolveAccount:t=>resolveReportingAccount(allAccounts,t)});}catch(e){historyError=e.message;}}
+    if(history){try{historical=previewHistoricalConsolidation({statement:history,companyNit:activeCompany?.doc,start:startDate,end:effectiveEndDate,transactions:pnlTransactions,resolveAccount:t=>resolveReportingAccount(allAccounts,t,reportingAssociations)});}catch(e){historyError=e.message;}}
     const classified=historical?consolidatedClassification(history,bookClassification):bookClassification;
     const cashFlowStart=historical?historical.detailedStart:startDate;
     const { operatingIncome, nonOperatingIncome, operatingExpense, nonOperatingExpense } = classified.totals;
@@ -902,7 +903,7 @@ const Reports = () => {
         </section>
       )}
 
-      <HistoricalReportPreview key={activeCompany?.id||'none'} companyId={activeCompany?.id} nit={activeCompany?.doc} companyName={activeCompany?.name} consolidated={isConsolidated} start={startDate} end={effectiveEndDate} balance={reportData.historicalComparison} setStartDate={setStartDate} initialBalances={filterByCompany(initialBalance)} bankAccounts={filterByCompany(bankAccounts)} cashAccounts={filterByCompany(cashAccounts)} accounts={filterByCompany(accounts)} transactions={expandTransactionsByAllocation(filterByCompany(transactions).filter(t=>!['eliminado','anulado','cancelado','borrador'].includes(String(t.status||'').toLowerCase())))} />
+      <HistoricalReportPreview reportingAssociations={reportingAssociations} key={activeCompany?.id||'none'} companyId={activeCompany?.id} nit={activeCompany?.doc} companyName={activeCompany?.name} consolidated={isConsolidated} start={startDate} end={effectiveEndDate} balance={reportData.historicalComparison} setStartDate={setStartDate} initialBalances={filterByCompany(initialBalance)} bankAccounts={filterByCompany(bankAccounts)} cashAccounts={filterByCompany(cashAccounts)} accounts={filterByCompany(accounts)} transactions={expandTransactionsByAllocation(filterByCompany(transactions).filter(t=>!['eliminado','anulado','cancelado','borrador'].includes(String(t.status||'').toLowerCase())))} />
 
       <Dialog open={printConfigOpen} onOpenChange={setPrintConfigOpen}>
         <DialogContent className="sm:max-w-md">

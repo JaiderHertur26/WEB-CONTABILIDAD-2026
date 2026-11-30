@@ -92,6 +92,7 @@ const BookClosings = () => {
     const [report, setReport] = useState(null);
     const [transactions] = useCompanyData('transactions');
     const [historicalStatements] = useCompanyData('historical_statements');
+    const [reportingAssociations,,associationsLoaded] = useCompanyData('reporting_account_associations');
     const [accounts] = useCompanyData('accounts');
     const [bankAccounts] = useCompanyData('bankAccounts');
     const [cashAccounts] = useCompanyData('cash_accounts');
@@ -178,7 +179,7 @@ const BookClosings = () => {
     };
 
     const generateReport = () => {
-        if (!transactions) return;
+        if (!transactions || !associationsLoaded) return;
 
         const { start, end } = calculateRange();
 
@@ -203,7 +204,7 @@ const BookClosings = () => {
         const tercerosInMap = {};
         const tercerosOutMap = {};
         const scopedAccounts=(accounts||[]).filter(isRelevantCompany);
-        const resolver=t=>resolveReportingAccount(scopedAccounts,t);
+        const resolver=t=>resolveReportingAccount(scopedAccounts,t,reportingAssociations);
         const bookClassification=summarizeResults(allRelevant,resolver);
         const history=!isConsolidated&&findHistoricalStatement(historicalStatements,activeCompany?.id,format(start,'yyyy-MM-dd'),format(end,'yyyy-MM-dd'));
         let historical=null,historyError=null,historyMonths=null;
@@ -1593,7 +1594,7 @@ const months = [
         }
 
         const yearCoverage=assessCoverage({start:year+'-01-01',end:year+'-12-31',openings:[...(initialBalance||[]),...(bankAccounts||[])].filter(isRelevantCompany),transactions:validYearTransactions});
-        const yearResults=summarizeResults(expandTransactionsByAllocation(validYearTransactions),t=>resolveReportingAccount((accounts||[]).filter(isRelevantCompany),t));
+        const yearResults=summarizeResults(expandTransactionsByAllocation(validYearTransactions),t=>resolveReportingAccount((accounts||[]).filter(isRelevantCompany),t,reportingAssociations));
         if(yearCoverage.issues.length||yearResults.issues.length){
             toast({variant:'destructive',title:'Vigencia pendiente de conciliación',description:yearCoverage.issues[0]||'Existen movimientos sin clasificación contable. Revise los comprobantes antes del cierre.'});
             return;

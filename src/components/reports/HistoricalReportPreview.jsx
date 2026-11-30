@@ -7,19 +7,19 @@ import { exportProfessionalTable } from '@/lib/excel';
 import { Button } from '@/components/ui/button';
 const money=n=>Number(n||0).toLocaleString('es-CO',{style:'currency',currency:'COP',minimumFractionDigits:2,maximumFractionDigits:2});
 const sections={operatingIncome:'Ingresos operacionales',operatingExpense:'Egresos operacionales',nonOperatingIncome:'Ingresos no operacionales',nonOperatingExpense:'Egresos no operacionales',unclassifiedIncome:'Ingresos pendientes de clasificación',unclassifiedExpense:'Egresos pendientes de clasificación'};
-export default function HistoricalReportPreview({companyId,nit,companyName,consolidated,start,end,transactions,accounts,balance,setStartDate,initialBalances,bankAccounts,cashAccounts}) {
+export default function HistoricalReportPreview({companyId,nit,companyName,consolidated,start,end,transactions,accounts,balance,setStartDate,initialBalances,bankAccounts,cashAccounts,reportingAssociations}) {
   const [records,,loaded]=useCompanyData('historical_statements');
   const statements=useMemo(()=>(Array.isArray(records)?records:[]).filter(r=>String(r.companyId??'')===String(companyId??'')&&r.schema==='hertur-historical-statement-v1').sort((a,b)=>b.end.localeCompare(a.end)),[records,companyId]);
   const statement=statements.find(r=>r.start===start&&r.end<=end);
   const result=useMemo(()=>{
     if(!statement||consolidated)return null;
-    try{return {value:previewHistoricalConsolidation({statement,companyNit:nit,start,end,transactions,resolveAccount:t=>resolveReportingAccount(accounts,t)})};}
+    try{return {value:previewHistoricalConsolidation({statement,companyNit:nit,start,end,transactions,resolveAccount:t=>resolveReportingAccount(accounts,t,reportingAssociations)})};}
     catch(e){return {error:e.message};}
-  },[statement,nit,start,end,transactions,accounts,consolidated]);
+  },[statement,nit,start,end,transactions,accounts,consolidated,reportingAssociations]);
   if(consolidated||(!statements.length&&loaded))return null;
   const current=result?.value;
   let monthly=[];let monthlyError='';
-  if(statement?.monthly){try{monthly=historicalMonthlyReport({statement,companyNit:nit,start,end,transactions,resolveAccount:t=>resolveReportingAccount(accounts,t)});}catch(e){monthlyError=e.message;}}
+  if(statement?.monthly){try{monthly=historicalMonthlyReport({statement,companyNit:nit,start,end,transactions,resolveAccount:t=>resolveReportingAccount(accounts,t,reportingAssociations)});}catch(e){monthlyError=e.message;}}
   const archived=statement||statements[0];
   const historicBalance=archived?.balance;
   const opening=archived?reconcileOpening({statement:archived,initialBalances,bankAccounts,cashAccounts}):null;

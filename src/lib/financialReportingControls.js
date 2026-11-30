@@ -13,7 +13,7 @@ export function classifyResultAccount(code) {
   return null;
 }
 // Use the recorded allocation code before names; never borrow an account from another company.
-export function resolveReportingAccount(accounts=[],tx={}) {
+export function resolveReportingAccount(accounts=[],tx={},associations=[]) {
   const cid=x=>String(x?._companyId??x?.company_id??x?.companyId??'').trim();
   const norm=x=>String(x??'').trim().toUpperCase();
   const category=norm(tx.category);
@@ -31,6 +31,13 @@ export function resolveReportingAccount(accounts=[],tx={}) {
     const matches=byCode(explicit);
     const found=matches.find(a=>norm(a.name)===category)||matches[0];
     return {...(found||{number:explicit,name:tx.category||explicit}),...(found&&category&&norm(found.name)!==category?{reviewReason:'Código explícito y categoría no coinciden'}:{})};
+  }
+  // A separately recorded association may clarify a locked voucher without altering it.
+  const matches=(Array.isArray(associations)?associations:[]).filter(a=>cid(tx)&&cid(a)===cid(tx)&&String(a.transactionId)===String(tx.id)&&a.date===reportDateKey(tx.date)&&Number(a.amount)===Number(tx.amount)&&a.type===tx.type&&norm(a.category)===category);
+  if(matches.length===1){
+    const number=String(matches[0].accountNumber||'').trim();
+    const found=byName.find(a=>String(a.number||'').trim()===number);
+    if(found&&classifyResultAccount(number))return found;
   }
   const codes=[...new Set(byName.map(a=>String(a.number||'').trim()).filter(Boolean))];
   if(codes.length===1)return byName.find(a=>String(a.number||'').trim()===codes[0]);

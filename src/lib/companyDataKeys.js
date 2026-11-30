@@ -10,6 +10,7 @@ export const COMPANY_DATA_KEYS = [
   { key: 'accountsPayable', label: 'Cuentas por Pagar' },
   { key: 'initialBalance', label: 'Saldo Inicial' },
   { key: 'historical_statements', label: 'Estados financieros históricos' },
+  { key: 'reporting_account_associations', label: 'Asociaciones contables documentadas' },
   { key: 'inventory', label: 'Inventario' },
   { key: 'fiscal_years', label: 'Años Fiscales' },
   { key: 'monthly_closings', label: 'Meses Oficializados' },
