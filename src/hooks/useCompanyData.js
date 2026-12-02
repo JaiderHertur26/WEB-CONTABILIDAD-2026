@@ -640,7 +640,7 @@ export function useCompanyData(key) {
     } catch {
       meta.status = 'pending-offline';
       await writeSyncMeta(storageKey, meta);
-      return;
+      return false;
     }
 
     let finalData = newData;
@@ -700,7 +700,9 @@ export function useCompanyData(key) {
       meta.status = 'pending-upload';
       await writeSyncMeta(storageKey, meta);
       console.error('[Sync] Pendiente de subir a Supabase:', error);
+      return false;
     }
+    return true;
   }, [
     activeCompany,
     isConsolidated,
@@ -798,8 +800,8 @@ export function useCompanyData(key) {
       }));
 
     try {
-      await saveQueueRef.current;
-      return true;
+      const persisted = await saveQueueRef.current;
+      return options.requireCloud ? Boolean(persisted) : true;
     } finally {
       if (ownsDestructiveAuthorization) {
         await releaseDestructiveAuthorization(destructiveAuthorization);

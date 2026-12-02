@@ -4693,6 +4693,7 @@ const BankReconciliationDialog = ({ open, onOpenChange, transactions, saveTransa
     const [parsedRows, setParsedRows] = useState([]);
     const [selectedBank, setSelectedBank] = useState('');
     const [rowMappings, setRowMappings] = useState({});
+    const [savingImports, setSavingImports] = useState(false);
     const [selectedRows, setSelectedRows] = useState({});
     const { toast } = useToast();
 
@@ -4830,15 +4831,19 @@ const BankReconciliationDialog = ({ open, onOpenChange, transactions, saveTransa
                 if (matchedTransactionIds.has(t.id)) return false;
                 if (transactionBankDirection(t) !== type) return false;
                 const dbAmount = parseFloat(t.amount);
-                if (Math.abs(dbAmount - finalAmount) > 1) return false;
+                if (Math.abs(dbAmount - finalAmount) >= 0.005) return false;
                 const tDate = parseAccountingDate(t.date);
-                return Math.abs(differenceInDays(parsedDate, tDate)) <= 3;
+                return differenceInDays(parsedDate, tDate) === 0;
             });
 
             if (matched) matchedTransactionIds.add(matched.id);
             else missingTransactions.push(candidate);
         });
 
+        if (seenFingerprints.size === 0) {
+            toast({ variant: 'destructive', title: 'Extracto sin movimientos reconocibles', description: 'Verifica los encabezados, fechas y valores del archivo.' });
+            return;
+        }
         if (missingTransactions.length === 0) {
             toast({ title: "¡Todo al día!", description: "El extracto cuadra perfecto con tu contabilidad. No hay transacciones faltantes." });
             setStep(1); 
@@ -4852,11 +4857,11 @@ const BankReconciliationDialog = ({ open, onOpenChange, transactions, saveTransa
                 const text = String(t.description || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
                 let suggestedCategory = '';
                 if (text.includes('interes') || text.includes('rendimiento')) {
-                    const c = (accounts || []).find(a => String(a.number).startsWith('4210') || String(a.name || '').toLowerCase().includes('financiero'));
-                    if (c) suggestedCategory = c.name;
-                } else if (text.includes('cuota') || text.includes('manejo') || text.includes('comision') || text.includes('4x1000') || text.includes('gmf')) {
-                    const c = (accounts || []).find(a => String(a.number).startsWith('5305') || String(a.name || '').toLowerCase().includes('bancario') || String(a.name || '').toLowerCase().includes('financiero'));
-                    if (c) suggestedCategory = c.name;
+                    const c = (accounts || []).find(a => String(a.number) === '421005');
+                    if (c) suggestedCategory = String(c.number);
+                } else if (text.includes('cuota') || text.includes('c manejo') || text.includes('manejo') || text.includes('comision') || text.includes('4x1000') || text.includes('gmf')) {
+                    const c = (accounts || []).find(a => String(a.number) === '53050501') || (accounts || []).find(a => String(a.number) === '530505');
+                    if (c) suggestedCategory = String(c.number);
                 }
                 initialMappings[t.id] = suggestedCategory;
             });
@@ -4867,7 +4872,8 @@ const BankReconciliationDialog = ({ open, onOpenChange, transactions, saveTransa
         }
     };
 
-    const handleSaveImports = () => {
+    const handleSaveImports = async () => {
+        if (savingImports) return;
         if (!selectedBank) {
             toast({ variant: 'destructive', title: "Falta Banco", description: "Selecciona a qué cuenta bancaria pertenecen estos movimientos." });
             return;
@@ -4913,7 +4919,7 @@ const BankReconciliationDialog = ({ open, onOpenChange, transactions, saveTransa
             const voucherNumber = nextVouchers[typeKey];
             nextVouchers[typeKey]++;
 
-            const categoryAccount = (accounts || []).find(a => a.name === category);
+            const categoryAccount = (accounts || []).find(a => String(a.number) === String(category));
             if (!categoryAccount) {
                 toast({ variant:'destructive', title:'Cuenta no encontrada', description:`No se pudo resolver la cuenta contable: ${category}` });
                 hasError = true;
@@ -4931,7 +4937,8 @@ const BankReconciliationDialog = ({ open, onOpenChange, transactions, saveTransa
                 date: row.date,
                 description: `${row.description} (Conciliación bancaria)`,
                 amount: row.amount,
-                category: category,
+                category: categoryAccount.name,
+                categoryCode: categoryAccount.number,
                 destination: selectedBank,
                 debitAccount: row.type === 'income' ? bankAccount : counterpart,
                 creditAccount: row.type === 'income' ? counterpart : bankAccount,
@@ -4952,9 +4959,20 @@ const BankReconciliationDialog = ({ open, onOpenChange, transactions, saveTransa
             return;
         }
 
-        saveTransactions([...transactions, ...transactionsToAdd]);
+        setSavingImports(true);
+        try {
+            const saved = await saveTransactions([...transactions, ...transactionsToAdd], { requireCloud: true });
+            if (!saved) {
+                toast({ variant: 'destructive', title: 'Guardado no confirmado', description: 'No se confirmó la sincronización. Revisa la conexión antes de volver a importar.' });
+                return;
+            }
         toast({ title: "Conciliación Exitosa", description: `Se importaron ${transactionsToAdd.length} movimientos faltantes con asiento contable explícito.` });
         onOpenChange(false);
+        } catch (error) {
+            toast({ variant: 'destructive', title: 'No se pudo conciliar', description: error?.message || 'No se guardaron los movimientos.' });
+        } finally {
+            setSavingImports(false);
+        }
     };
 
     const sortedAccounts = [...(accounts || [])].sort((a, b) => a.number.localeCompare(b.number));
@@ -5063,7 +5081,7 @@ const BankReconciliationDialog = ({ open, onOpenChange, transactions, saveTransa
                                                     >
                                                         <option value="" disabled>Selecciona una categoría...</option>
                                                         {sortedAccounts.map(acc => (
-                                                            <option key={acc.id} value={acc.name}>{acc.number} - {acc.name}</option>
+                                                            <option key={acc.id} value={String(acc.number)}>{acc.number} - {acc.name}</option>
                                                         ))}
                                                     </select>
                                                 </td>
@@ -5080,7 +5098,7 @@ const BankReconciliationDialog = ({ open, onOpenChange, transactions, saveTransa
                             </span>
                             <div className="flex gap-2">
                                 <Button variant="outline" onClick={() => setStep(1)}>Atrás</Button>
-                                <Button onClick={handleSaveImports} className="bg-emerald-600 hover:bg-emerald-700">
+                                <Button disabled={savingImports} onClick={handleSaveImports} className="bg-emerald-600 hover:bg-emerald-700">
                                     <CheckCircle2 className="w-4 h-4 mr-2" /> Importar Seleccionados
                                 </Button>
                             </div>
