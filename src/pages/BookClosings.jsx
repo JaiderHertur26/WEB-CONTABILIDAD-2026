@@ -360,12 +360,12 @@ const BookClosings = () => {
             }
 
             const cash = (cashAccounts || []).find(item =>
-                String(item.id) === id || String(item.accountingCode || '') === id
+                String(item.id) === id || String(item.accounting_account || item.accountingCode || '') === id
             );
             if (cash) {
                 return closingAccountDisplay(
-                    cash.accountingCode,
-                    cash.accountingConcept || cash.name || name,
+                    cash.accounting_account || cash.accountingCode,
+                    cash.accounting_concept || cash.accountingConcept || cash.name || name,
                     'CAJA'
                 );
             }
@@ -1297,7 +1297,7 @@ const BookClosings = () => {
             ...(cashAccounts || []).map(account => {
                 const value = liquidity.customCash?.[String(account.id)] || 0;
                 if (!hasClosingValue(value)) return '';
-                return `<tr><td>${closingAccountDisplay(account.accountingCode, account.accountingConcept || account.name, 'CAJA')}</td><td>$ ${fmtMoney(value)}</td></tr>`;
+                return `<tr><td>${closingAccountDisplay(account.accounting_account || account.accountingCode, account.accounting_concept || account.accountingConcept || account.name, 'CAJA')}</td><td>$ ${fmtMoney(value)}</td></tr>`;
             }).filter(Boolean),
             ...(bankAccounts || []).map(account => {
                 const value = liquidity.banks?.[String(account.id)] || 0;

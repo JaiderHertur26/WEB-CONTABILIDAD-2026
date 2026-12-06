@@ -13,7 +13,7 @@ import { cn } from '@/lib/utils';
 import { useCompany } from '@/contexts/CompanyContext';
 import { useDestructiveAction } from '@/contexts/DestructiveActionContext';
 import { format } from 'date-fns';
-import { calculateLiquidityBalances } from '@/lib/financialMovements';
+import { calculateLiquidityBalances, getTransactionLiquidityDeltas } from '@/lib/financialMovements';
 import { getAccountingPeriodLockReason } from '@/lib/accountingPeriod';
 import { resolveLiquidityAccount } from '@/lib/liquidityAccounts';
 import ProfessionalModuleHero from '@/components/layout/ProfessionalModuleHero';
@@ -30,6 +30,7 @@ const CashAccounts = () => {
 
   const [isDialogOpen, setIsDialogOpen] = useState(false);
   const [editingAccount, setEditingAccount] = useState(null);
+  const [detailAccount, setDetailAccount] = useState(null);
   const { toast } = useToast();
   const { requestDestructiveAuthorization, releaseDestructiveAuthorization } = useDestructiveAction();
   const { canAdd, canEdit, canDelete, isReadOnly } = usePermission();
@@ -147,7 +148,18 @@ const CashAccounts = () => {
     if (isReadOnly) return;
     if ((editingAccount && !canEdit) || (!editingAccount && !canAdd)) return;
 
-    if (!formData.name && (!editingAccount || !editingAccount.isMain)) { toast({ variant: 'destructive', title: 'Error', description: 'El nombre de la caja es obligatorio' }); return; }
+    if (isConsolidated) return;
+    const normalizedName = value => String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toUpperCase();
+    if (!editingAccount?.isMain && allAccounts.some(account => account.id !== editingAccount?.id && normalizedName(account.name) === normalizedName(formData.name))) {
+      toast({ variant: 'destructive', title: 'Caja existente', description: 'Ya existe una caja con este nombre.' }); return;
+    }
+    if (formData.type === 'Auxiliar' && !/^1105\d{4,}$/.test(formData.accounting_account)) {
+      toast({ variant: 'destructive', title: 'Código inválido', description: 'La caja auxiliar requiere un código auxiliar del grupo 1105.' }); return;
+    }
+    if (!Number.isFinite(Number(formData.initial_balance)) || Number(formData.initial_balance) < 0) {
+      toast({ variant: 'destructive', title: 'Saldo inválido', description: 'El saldo de apertura debe ser un número mayor o igual a cero.' }); return;
+    }
+    if (!String(formData.name || '').trim() && (!editingAccount || !editingAccount.isMain)) { toast({ variant: 'destructive', title: 'Error', description: 'El nombre de la caja es obligatorio' }); return; }
     if (!formData.accounting_account) { toast({ variant: 'destructive', title: 'Error', description: 'El número de cuenta contable es obligatorio' }); return; }
     if (!formData.accounting_concept) { toast({ variant: 'destructive', title: 'Error', description: 'El concepto de la cuenta contable es obligatorio' }); return; }
 
@@ -334,6 +346,16 @@ const CashAccounts = () => {
       ? Number(liquidityBalances.mainCash || 0)
       : Number(liquidityBalances.customCash?.[String(account.id)] || 0);
 
+  const detailMovements = useMemo(() => {
+    if (!detailAccount) return [];
+    const context = { bankAccounts: bankAccounts || [], cashAccounts: cashAccounts || [], accounts: accounts || [] };
+    return (transactions || []).filter(t => !['eliminado','anulado','cancelado','borrador'].includes(String(t.status || '').toLowerCase().trim())).map(t => {
+      const deltas = getTransactionLiquidityDeltas(t, context);
+      const amount = detailAccount.isMain ? deltas.mainCash : deltas.customCash?.[String(detailAccount.id)];
+      return { ...t, cashDelta: Number(amount || 0) };
+    }).filter(t => t.cashDelta !== 0).sort((a,b) => String(b.date || '').localeCompare(String(a.date || '')));
+  }, [detailAccount, transactions, bankAccounts, cashAccounts, accounts]);
+
   const cashHasHistory = (account) => (transactions || []).some(t => {
     const id = String(account?.id || '');
     const code = String(account?.accounting_account || '');
@@ -354,7 +376,7 @@ const CashAccounts = () => {
         <ProfessionalModuleHero
           eyebrow="Tesorería interna"
           title="Cajas"
-          subtitle="Administra Caja Principal, cajas menores y mayores con saldos, fuentes de apertura y vinculación contable."
+          subtitle="Administra la caja principal y las cajas auxiliares, menores y mayores de la misma entidad, con saldos y movimientos independientes."
           activeCompany={activeCompany}
           icon={Wallet}
           accent="cyan"
@@ -364,7 +386,7 @@ const CashAccounts = () => {
             { label: 'Saldo total', value: '$ ' + allAccounts.reduce((sum, account) => sum + Number(calculateCurrentBalance(account) || 0), 0).toLocaleString('es-CO', { maximumFractionDigits: 0 }) },
             { label: 'Principal', value: allAccounts.some(account => account.isMain) ? 'Activa' : 'Pendiente' },
           ]}
-          actions={canAdd ? (
+          actions={canAdd && !isConsolidated ? (
             <Button onClick={() => handleOpenDialog()} className="col-span-2 h-10 rounded-xl bg-cyan-600 font-bold text-white hover:bg-cyan-500 sm:col-span-1">
               <Plus className="mr-2 h-4 w-4" />Nueva caja
             </Button>
@@ -395,6 +417,7 @@ const CashAccounts = () => {
                 <div className="mt-6 pt-4 border-t border-slate-100 space-y-3">
                   <div className="flex justify-between text-sm"><span className="text-slate-500">Saldo Inicial:</span><span className="font-mono text-slate-700">${initialBalance.toLocaleString('es-CO', { minimumFractionDigits: 2 })}</span></div>
                   {Math.abs(difference) > 0 && (<div className="flex justify-end text-xs items-center gap-1">{difference > 0 ? <span className="text-green-600 flex items-center bg-green-50 px-1.5 py-0.5 rounded"><TrendingUp className="w-3 h-3 mr-1" />+${difference.toLocaleString('es-CO', { maximumFractionDigits: 0 })}</span> : <span className="text-red-600 flex items-center bg-red-50 px-1.5 py-0.5 rounded"><TrendingDown className="w-3 h-3 mr-1" />-${Math.abs(difference).toLocaleString('es-CO', { maximumFractionDigits: 0 })}</span>}</div>)}
+                  {!isConsolidated && <Button type="button" variant="outline" className="w-full" onClick={() => setDetailAccount(account)}>Ver movimientos</Button>}
                   <div className="flex justify-between items-end"><span className="text-slate-500 font-bold text-sm mb-1">Saldo Actual:</span><span className={`text-2xl font-bold ${currentBalance >= 0 ? 'text-slate-900' : 'text-red-600'}`}>${currentBalance.toLocaleString('es-CO', { minimumFractionDigits: 2 })}</span></div>
                 </div>
               </motion.div>
@@ -403,6 +426,18 @@ const CashAccounts = () => {
           {allAccounts.length === 0 && (<div className="col-span-full py-12 text-center text-slate-400 bg-slate-50 rounded-xl border border-dashed"><Wallet className="w-12 h-12 mx-auto mb-3 opacity-20" /><p>No hay cajas registradas</p></div>)}
         </div>
       </div>
+
+      <Dialog open={Boolean(detailAccount)} onOpenChange={open => { if (!open) setDetailAccount(null); }}>
+        <DialogContent className="w-[calc(100vw-1rem)] max-h-[90dvh] overflow-y-auto sm:max-w-3xl">
+          <DialogHeader><DialogTitle>Movimientos · {detailAccount?.name}</DialogTitle></DialogHeader>
+          <p className="text-sm text-slate-500">Historial de movimientos vigentes, incluidos los traslados internos. Los movimientos anteriores al saldo de apertura se muestran como referencia histórica.</p>
+          <div className="overflow-x-auto"><table className="w-full text-sm text-left"><thead><tr className="border-b"><th className="p-2">Fecha</th><th className="p-2">Comprobante / detalle</th><th className="p-2 text-right">Entrada / salida</th></tr></thead><tbody>
+            {detailMovements.map((t,i) => <tr key={t.id || i} className="border-b"><td className="p-2 whitespace-nowrap">{String(t.date || '').slice(0,10)}</td><td className="p-2"><div className="font-medium">{t.voucherPrefix}{t.voucherNumber || ''} {t.isInternalTransfer || t.type === 'transfer' ? '· Traslado interno' : ''}</div><div>{t.description || t.category || 'Movimiento contable'}</div></td><td className={cn('p-2 text-right whitespace-nowrap font-mono',t.cashDelta > 0 ? 'text-emerald-700' : 'text-red-700')}>{t.cashDelta > 0 ? '+' : '-'}${Math.abs(t.cashDelta).toLocaleString('es-CO',{minimumFractionDigits:2})}</td></tr>)}
+            {!detailMovements.length && <tr><td colSpan={3} className="p-6 text-center text-slate-500">No hay movimientos vigentes en esta caja.</td></tr>}
+          </tbody></table></div>
+          <DialogFooter><DialogClose asChild><Button variant="outline">Cerrar</Button></DialogClose></DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={isDialogOpen} onOpenChange={setIsDialogOpen}>
         <DialogContent className="w-[calc(100vw-1rem)] max-h-[92dvh] overflow-y-auto sm:max-w-xl">

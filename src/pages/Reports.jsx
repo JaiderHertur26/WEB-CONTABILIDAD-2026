@@ -359,7 +359,7 @@ const Reports = () => {
     const customCashRows = dynamicCashAccounts
         .filter(account => hasReportValue(account.balance))
         .map(account => ({
-            item: `      ${accountDisplay(account.accountingCode, account.accountingConcept || account.name, account.name || 'CAJA')}`,
+            item: `      ${accountDisplay(account.accounting_account || account.accountingCode, account.accounting_concept || account.accountingConcept || account.name, account.name || 'CAJA')}`,
             amount: account.balance,
         }));
 

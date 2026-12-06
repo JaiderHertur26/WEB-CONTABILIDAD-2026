@@ -521,7 +521,7 @@ const TaxReports = () => {
         const customCashRows = dynamicCashAccounts
             .filter(account => hasTaxReportValue(account.balance))
             .map(account => ({
-                Concepto: `    ${taxAccountDisplay(account.accountingCode, account.accountingConcept || account.name, account.name || 'CAJA')}`,
+                Concepto: `    ${taxAccountDisplay(account.accounting_account || account.accountingCode, account.accounting_concept || account.accountingConcept || account.name, account.name || 'CAJA')}`,
                 Valor: account.balance,
                 isDetail: true,
             }));
