@@ -106,19 +106,6 @@ const CashAccounts = () => {
     setIsDialogOpen(true);
   };
 
-  const applyPastoralPreset = (name) => {
-    const normalized = value => String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toUpperCase();
-    if (allAccounts.some(account => normalized(account.name) === normalized(name))) {
-      toast({ variant: 'destructive', title: 'Caja existente', description: 'Esta caja ya está registrada.' });
-      return;
-    }
-    const usedCodes = [...(accounts || []).map(a => String(a.number || '')), ...allAccounts.map(a => String(a.accounting_account || '')), ...(bankAccounts || []).map(a => String(a.accountingCode || ''))];
-    const candidates = Array.from({ length: 98 }, (_, i) => `110505${String(i + 2).padStart(2, '0')}`);
-    const availableCode = candidates.find(code => !usedCodes.some(used => used === code || used.startsWith(code))) || '';
-    setFormData(previous => ({ ...previous, name, type: 'Auxiliar', accounting_account: availableCode, accounting_concept: name, initial_balance: 0, is_opening_balance: true }));
-    setFundingSource('');
-  };
-
   const getNextVoucherNumber = (type, dateStr = formData.date) => {
     const year = String(dateStr || '').includes('-')
       ? String(dateStr).split('-')[0]
@@ -446,16 +433,6 @@ const CashAccounts = () => {
             <div className="bg-amber-50 text-amber-800 p-4 rounded-lg flex items-center gap-2 mb-4"><AlertTriangle className="w-5 h-5" />Modo Solo Lectura: No puedes modificar la configuración de las cajas.</div>
           ) : null}
           <form onSubmit={handleSave} className="space-y-4 py-4">
-            {!editingAccount && !isReadOnly && (
-              <div className="space-y-2 rounded-lg border border-cyan-200 bg-cyan-50 p-3">
-                <Label>Cajas auxiliares de la parroquia</Label>
-                <p className="text-xs text-slate-600">Cada caja conserva su propio saldo y código contable dentro de la misma entidad. Selecciona una plantilla y revisa los datos antes de guardar.</p>
-                <div className="flex flex-wrap gap-2">
-                  <Button type="button" variant="outline" size="sm" onClick={() => applyPastoralPreset('CAJA CÉLULA SANTA ROSA DE LIMA')}>Santa Rosa de Lima</Button>
-                  <Button type="button" variant="outline" size="sm" onClick={() => applyPastoralPreset('CAJA CÉLULA SAN ROQUE')}>San Roque</Button>
-                </div>
-              </div>
-            )}
             <div className="space-y-2"><Label>Nombre de la Caja (Uso interno)</Label><input required disabled={editingAccount?.isMain || isReadOnly} className="w-full px-3 py-2 border rounded-md disabled:bg-slate-100" value={formData.name} onChange={e => setFormData({ ...formData, name: e.target.value })} /></div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
