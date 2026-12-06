@@ -319,7 +319,7 @@ const StoreTransaction = ({ open, onOpenChange }) => {
 
         // Try Cash accounts (dynamic search)
         const cash = cashAccounts?.find(c => c.id === idToFind);
-        if (cash) return { code: '11050501', name: cash.name };
+        if (cash) return { code: cash.accounting_account || '1105', name: cash.accounting_concept || cash.name };
 
         // Fallback for default cash account logic
         if (idToFind === 'caja_principal' || nameToFind?.toLowerCase().includes('caja')) {

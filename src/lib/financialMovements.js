@@ -242,10 +242,12 @@ export const calculateLiquidityBalances = ({
 
   const customCash = {};
   const customCashOpeningDates = {};
+  const customCashOpeningDayInclusive = {};
   (cashAccounts || []).forEach(item => {
     const id = String(item.id);
     customCash[id] = num(item.initial_balance ?? item.initialBalance);
     customCashOpeningDates[id] = dateKey(item.date);
+    customCashOpeningDayInclusive[id] = item.include_opening_day_movements === true && customCash[id] === 0;
   });
 
   const banks = {};
@@ -280,7 +282,8 @@ export const calculateLiquidityBalances = ({
     }
 
     Object.entries(deltas.customCash).forEach(([id, value]) => {
-      if (!isAfterOpening(txDate, customCashOpeningDates[id])) return;
+      const onInclusiveOpeningDay = customCashOpeningDayInclusive[id] && txDate === customCashOpeningDates[id];
+      if (!onInclusiveOpeningDay && !isAfterOpening(txDate, customCashOpeningDates[id])) return;
       customCash[id] = (customCash[id] || 0) + num(value);
     });
 
