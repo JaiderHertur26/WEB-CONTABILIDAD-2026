@@ -52,10 +52,12 @@ const BankAccounts = () => {
                 if (openingDate && txDate && txDate <= openingDate) return sum;
                 if (['eliminado', 'anulado', 'cancelado', 'borrador'].includes(String(t?.status || '').toLowerCase())) return sum;
                 const destinationId = String(t.destination || '').split('|')[0];
-                const isContribution =
-                    destinationId === String(acc.id) &&
-                    (String(t.debitAccount?.code || '').startsWith('1295') || String(t.description || '').includes('Aporte Ordinario'));
-                return isContribution ? sum + (parseFloat(t.amount) || 0) : sum;
+                if (destinationId !== String(acc.id)) return sum;
+                const amount = parseFloat(t.amount) || 0;
+                if (t.debitAccount && t.creditAccount) {
+                    return sum + (String(t.debitAccount.code||'').startsWith('1295') ? amount : 0) - (String(t.creditAccount.code||'').startsWith('1295') ? amount : 0);
+                }
+                return String(t.description || '').includes('Aporte Ordinario') ? sum + amount : sum;
             }, 0);
 
             return {

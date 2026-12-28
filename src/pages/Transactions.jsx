@@ -11,7 +11,7 @@ import InternalTransferDialog from '@/components/transactions/InternalTransferDi
 import StoreTransaction from '@/components/transactions/StoreTransaction';
 import { exportToExcel, exportProfessionalTable, exportProfessionalWorkbook } from '@/lib/excel';
 import { getTransactionAllocations, getTransactionCategoryLabel, getTransactionTotal } from '@/lib/transactionAllocations';
-import { calculateLiquidityBalances } from '@/lib/financialMovements';
+import { calculateLiquidityBalances, getTransactionLiquidityDeltas, getLiquidityKindFromCode } from '@/lib/financialMovements';
 import { useCompanyData } from '@/hooks/useCompanyData';
 import { useCompany } from '@/contexts/CompanyContext';
 import { usePermission } from '@/hooks/usePermission';
@@ -28,6 +28,7 @@ import { jsPDF } from 'jspdf';
 import { isNativeApp, shareBase64File } from '@/lib/nativeFiles';
 import { createPrintTarget } from '@/lib/nativePrint';
 import { parseBankStatementRows } from '@/lib/bankReconciliation';
+import { positionedPdfLines, parseCooperativePdfPages, resolveCooperativeTarget } from '@/lib/cooperativePdfStatement';
 import { getCompanyScopeIds } from '@/lib/companyHierarchy';
 import { resolveAccountForTransaction } from '@/lib/accountScope';
 import TransactionsProfessionalHeader from '@/components/transactions/TransactionsProfessionalHeader';
@@ -108,6 +109,7 @@ const getTransactionTypeAndPrefix = (t) => {
     if (t?.isStorePurchase) return { type: 'expense', prefix: 'E' };
     if (t?.isBankReconciliation && t?.type === 'income') return { type: 'income', prefix: 'I' };
     if (t?.isBankReconciliation && t?.type === 'expense') return { type: 'expense', prefix: 'E' };
+    if (t?.isBankReconciliation && t?.type === 'transfer') return { type: 'transfer', prefix: 'T' };
     if (t?.isInventoryCostEntry) return { type: 'adjustment', prefix: 'A' };
 
     const checkCashOrBank = (codeStr, nameStr) => {
@@ -3888,6 +3890,8 @@ const Transactions = () => {
                 bankAccounts={bankAccounts}
                 cashAccounts={cashAccounts}
                 activeCompany={activeCompany}
+                fiscalYears={fiscalYears}
+                monthlyClosings={monthlyClosings}
             />
 
             <AutoBillingConfigDialog
@@ -4688,10 +4692,13 @@ const AutoBillingConfigDialog = ({ open, onOpenChange, accounts, autoBillingCate
 // =========================================================================
 // NUEVO COMPONENTE: Conciliación Bancaria Semi-Automática (Excel/CSV)
 // =========================================================================
-const BankReconciliationDialog = ({ open, onOpenChange, transactions, saveTransactions, accounts, bankAccounts, cashAccounts, activeCompany }) => {
+const BankReconciliationDialog = ({ open, onOpenChange, transactions, saveTransactions, accounts, bankAccounts, cashAccounts, activeCompany, fiscalYears, monthlyClosings }) => {
     const [step, setStep] = useState(1); 
     const [parsedRows, setParsedRows] = useState([]);
     const [selectedBank, setSelectedBank] = useState('');
+    const [statementTarget, setStatementTarget] = useState(null);
+    const [statementInfo, setStatementInfo] = useState(null);
+    const [readingStatement, setReadingStatement] = useState(false);
     const [rowMappings, setRowMappings] = useState({});
     const [savingImports, setSavingImports] = useState(false);
     const [selectedRows, setSelectedRows] = useState({});
@@ -4702,6 +4709,8 @@ const BankReconciliationDialog = ({ open, onOpenChange, transactions, saveTransa
             setStep(1);
             setParsedRows([]);
             setSelectedBank('');
+            setStatementTarget(null);
+            setStatementInfo(null);
             setRowMappings({});
             setSelectedRows({});
         }
@@ -4710,65 +4719,83 @@ const BankReconciliationDialog = ({ open, onOpenChange, transactions, saveTransa
     const selectedBankInfo = () => {
         const bankId = String(selectedBank || '').split('|')[0];
         const bank = (bankAccounts || []).find(b => String(b.id) === bankId);
-        return {
-            id: bankId,
-            name: bank?.bankName || String(selectedBank || '').split('|')[1] || 'BANCO',
-            code: bank?.accountingCode || '1110',
-        };
+        return bank ? { key:bankId, bankId, code:bank.accountingCode || '1110', name:bank.accountingConcept || bank.bankName, label:bank.bankName, kind:'BANK' } : null;
     };
 
-    const transactionBankDirection = (transaction) => {
-        const bank = selectedBankInfo();
-        const sameAccount = account => {
-            if (!account) return false;
-            const code = String(account.code || '').trim();
-            const name = String(account.name || '').trim().toLowerCase();
-            const bankCode = String(bank.code || '').trim();
-            const bankName = String(bank.name || '').trim().toLowerCase();
-            const codeIsUnique = bankCode && (bankAccounts || []).filter(b => String(b.accountingCode || '1110').trim() === bankCode).length <= 1;
-            return name === bankName || (code === bankCode && codeIsUnique);
-        };
-        if (sameAccount(transaction?.debitAccount)) return 'income';
-        if (sameAccount(transaction?.creditAccount)) return 'expense';
-        const destinationId = String(transaction?.destination || '').split('|')[0];
-        const fromId = String(transaction?.fromAccount || '').split('|')[0];
-        const toId = String(transaction?.toAccount || '').split('|')[0];
-        if (destinationId === bank.id && ['income','expense'].includes(transaction?.type)) return transaction.type;
-        if (fromId === bank.id) return 'expense';
-        if (toId === bank.id) return 'income';
-        return null;
-    };
+    const validTransaction = t => !['eliminado','anulado','cancelado','borrador'].includes(String(t?.status || '').toLowerCase());
 
-    const handleFileUpload = (e) => {
-        const file = e.target.files[0];
-        if (!file) return;
-        if (!selectedBank) {
-            toast({ variant:'destructive', title:'Selecciona el banco', description:'Primero indica a qué cuenta bancaria pertenece el extracto.' });
-            e.target.value = '';
-            return;
+    const statementDelta = (transaction, target) => {
+        if (!validTransaction(transaction)) return 0;
+        // When several banks share a legacy PUC, do not use the first bank by code.
+        if (target.kind==='BANK' && (bankAccounts||[]).filter(b=>String(b.accountingCode||'1110')===target.code).length>1) {
+            const id = v => String(v||'').split('|')[0];
+            const name=String(target.name||'').trim().toLowerCase();
+            const same=a=>a && String(a.code||'')===target.code && String(a.name||'').trim().toLowerCase()===name;
+            const n=Number(transaction.amount)||0;
+            if (same(transaction.debitAccount) || id(transaction.toAccount)===target.bankId) return n;
+            if (same(transaction.creditAccount) || id(transaction.fromAccount)===target.bankId) return -n;
+            if (id(transaction.destination)===target.bankId && !transaction.debitAccount && !transaction.creditAccount) return transaction.type==='income'?n:transaction.type==='expense'?-n:0;
+            return 0;
         }
-
-        const reader = new FileReader();
-        reader.onload = (evt) => {
-            try {
-                const bstr = evt.target.result;
-                const wb = XLSX.read(bstr, { type: 'binary', cellDates: true });
-                const wsname = wb.SheetNames[0];
-                const ws = wb.Sheets[wsname];
-                const data = XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: null });
-                processBankData(data);
-            } catch (error) {
-                console.error(error);
-                toast({ variant: 'destructive', title: "Error al leer archivo", description: "Asegúrate de que sea un archivo Excel (.xlsx o .xls) o CSV válido." });
-            } finally {
-                e.target.value = '';
-            }
-        };
-        reader.readAsBinaryString(file);
+        const deltas = getTransactionLiquidityDeltas(transaction, { bankAccounts, cashAccounts, accounts });
+        return target.kind === 'APOR' ? Number(deltas.investments || 0) : Number(deltas.banks?.[target.bankId] || 0);
     };
 
-    const processBankData = (data) => {
-        const bankRows = parseBankStatementRows(data, selectedBankInfo().id);
+    const lockForRow = row => getAccountingPeriodLockReason(row.date, { fiscalYears, monthlyClosings });
+
+    const handleFileUpload = async (e) => {
+        const file = e.target.files?.[0];
+        e.target.value = '';
+        if (!file || readingStatement) return;
+        setReadingStatement(true);
+        setStatementInfo(null);
+        setStatementTarget(null);
+        try {
+            const pdfFile = /\.pdf$/i.test(file.name) || file.type === 'application/pdf';
+            if (pdfFile) {
+                const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+                const worker = await import('pdfjs-dist/legacy/build/pdf.worker.min.mjs?url');
+                pdfjs.GlobalWorkerOptions.workerSrc = worker.default;
+                const task = pdfjs.getDocument({ data:new Uint8Array(await file.arrayBuffer()), isEvalSupported:false, useSystemFonts:true });
+                let statement;
+                try {
+                    const doc = await task.promise;
+                    const pages = [];
+                    for (let pageNumber=1; pageNumber<=doc.numPages; pageNumber++) {
+                        const page=await doc.getPage(pageNumber);
+                        pages.push(positionedPdfLines((await page.getTextContent()).items));
+                    }
+                    statement=parseCooperativePdfPages(pages);
+                } finally { await task.destroy(); }
+                const target=resolveCooperativeTarget(statement, bankAccounts || [], accounts || [], activeCompany?.doc || activeCompany?.doc_nit || activeCompany?.nit);
+                const bank=(bankAccounts || []).find(b=>String(b.id)===target.bankId);
+                setSelectedBank(target.bankId+'|'+bank.bankName);
+                processBankData(statement.rows,target,statement);
+            } else {
+                const target=selectedBankInfo();
+                if (!target) throw new Error('Selecciona la cuenta bancaria antes de cargar el Excel o CSV.');
+                const wb=XLSX.read(await file.arrayBuffer(),{ type:'array', cellDates:true });
+                const data=XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]],{ header:1,raw:true,defval:null });
+                processBankData(data,target,null);
+            }
+        } catch (error) {
+            console.error(error);
+            toast({ variant:'destructive', title:'No se pudo conciliar el extracto', description:error?.message || 'Revisa que el archivo sea Excel, CSV o el PDF original de la cooperativa.' });
+        } finally { setReadingStatement(false); }
+    };
+
+    const processBankData = (data, target, statement) => {
+        const recognized = parseBankStatementRows(data, target.key);
+        const bankRows = statement && target.cutoff ? recognized.filter(r=>r.date>target.cutoff) : recognized;
+        setStatementTarget(target);
+        if (statement) {
+            const excluded = recognized.length-bankRows.length;
+            const owner=(bankAccounts || []).find(b=>String(b.id)===target.bankId);
+            const recordedOpening=Number(target.kind==='APOR' ? owner?.initialInvestmentBalance||0 : owner?.initialBalance||0);
+            const pdfOpening=statement.opening + recognized.filter(r=>r.date<=target.cutoff).reduce((sum,r)=>sum+(r.type==='income'?r.amount:-r.amount),0);
+            const openingMismatch=target.cutoff && target.cutoff>=statement.from && target.cutoff<=statement.to && Math.abs(pdfOpening-recordedOpening)>0.005;
+            setStatementInfo({...statement, excluded, openingMismatch, pdfOpening, recordedOpening, targetLabel:target.label});
+        }
         const missingTransactions = [];
         const matchedTransactionIds = new Set();
         const exactFingerprints = new Set();
@@ -4777,7 +4804,7 @@ const BankReconciliationDialog = ({ open, onOpenChange, transactions, saveTransa
         // cannot consume a transaction already linked to a different bank row.
         bankRows.forEach(candidate => {
             const exactImported = (transactions || []).find(t =>
-                !matchedTransactionIds.has(t.id) &&
+                validTransaction(t) && !matchedTransactionIds.has(t.id) &&
                 t.bankReconciliationFingerprint === candidate.fingerprint
             );
             if (exactImported) {
@@ -4791,9 +4818,9 @@ const BankReconciliationDialog = ({ open, onOpenChange, transactions, saveTransa
             const parsedDate = parseAccountingDate(candidate.date);
             const matched = (transactions || []).find(t => {
                 if (matchedTransactionIds.has(t.id)) return false;
-                if (transactionBankDirection(t) !== candidate.type) return false;
-                const dbAmount = parseFloat(t.amount);
-                if (!Number.isFinite(dbAmount) || Math.abs(dbAmount - candidate.amount) >= 0.005) return false;
+                const delta=statementDelta(t,target);
+                const expected=candidate.type === "income" ? candidate.amount : -candidate.amount;
+                if (!Number.isFinite(delta) || Math.abs(delta-expected)>=0.005) return false;
                 const tDate = parseAccountingDate(t.date);
                 return differenceInDays(parsedDate, tDate) === 0;
             });
@@ -4802,26 +4829,26 @@ const BankReconciliationDialog = ({ open, onOpenChange, transactions, saveTransa
             else missingTransactions.push(candidate);
         });
 
-        if (bankRows.length === 0) {
+        if (recognized.length === 0 && !statement) {
             toast({ variant: 'destructive', title: 'Extracto sin movimientos reconocibles', description: 'Verifica los encabezados, fechas y valores del archivo.' });
             return;
         }
         if (missingTransactions.length === 0) {
-            toast({ title: "¡Todo al día!", description: "El extracto cuadra perfecto con tu contabilidad. No hay transacciones faltantes." });
+            toast({ title: 'Sin movimientos pendientes', description: statement ? 'Los movimientos posteriores al corte fueron identificados en la contabilidad. Revisa por separado cualquier diferencia de saldo inicial.' : 'No se encontraron transacciones faltantes en el archivo.' });
             setStep(1); 
         } else {
             const initialSelected = {};
-            missingTransactions.forEach(t => initialSelected[t.id] = true);
+            missingTransactions.forEach(t => initialSelected[t.id] = !lockForRow(t));
             setSelectedRows(initialSelected);
 
             const initialMappings = {};
             missingTransactions.forEach(t => {
                 const text = String(t.description || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
                 let suggestedCategory = '';
-                if (text.includes('interes') || text.includes('rendimiento')) {
+                if (target.kind !== 'APOR' && (text.includes('interes') || text.includes('rendimiento'))) {
                     const c = (accounts || []).find(a => String(a.number) === '421005');
                     if (c) suggestedCategory = String(c.number);
-                } else if (text.includes('cuota') || text.includes('c manejo') || text.includes('manejo') || text.includes('comision') || text.includes('4x1000') || text.includes('gmf')) {
+                } else if (target.kind !== 'APOR' && (text.includes('cuota') || text.includes('c manejo') || text.includes('manejo') || text.includes('comision') || text.includes('4x1000') || text.includes('gmf'))) {
                     const c = (accounts || []).find(a => String(a.number) === '53050501') || (accounts || []).find(a => String(a.number) === '530505');
                     if (c) suggestedCategory = String(c.number);
                 }
@@ -4834,83 +4861,65 @@ const BankReconciliationDialog = ({ open, onOpenChange, transactions, saveTransa
         }
     };
 
+    const counterpartEndpoint = code => {
+        const value=String(code||'');
+        const cash=(cashAccounts||[]).filter(c=>String(c.accounting_account||c.accountingCode||'')===value);
+        const bank=(bankAccounts||[]).filter(b=>String(b.accountingCode||'')===value);
+        if (cash.length+bank.length>1) return null;
+        if (cash.length===1) return { id:String(cash[0].id), name:cash[0].name||'CAJA' };
+        if (bank.length===1) return { id:String(bank[0].id), name:bank[0].bankName };
+        if (value==='11050501') return {id:'caja_principal',name:'CAJA PRINCIPAL'};
+        if (value==='12950501') return {id:'12950501',name:'APORTES COOPERATIVA FRATERNIDAD'};
+        return null;
+    };
+
     const handleSaveImports = async () => {
-        if (savingImports) return;
-        if (!selectedBank) {
-            toast({ variant: 'destructive', title: "Falta Banco", description: "Selecciona a qué cuenta bancaria pertenecen estos movimientos." });
-            return;
-        }
+        if (savingImports || !statementTarget) return;
+        const target=statementTarget;
+        const transactionsToAdd=[];
+        const now=Date.now();
+        const nextVouchers={};
+        let hasError=false;
+        const owner=(bankAccounts||[]).find(b=>String(b.id)===target.bankId);
+        if(!owner) return;
+        const targetEndpoint=target.kind==='APOR' ? '12950501|'+target.name : target.bankId+'|'+owner.bankName;
 
-        const transactionsToAdd = [];
-        const now = Date.now();
-        const nextVouchers = {};
-        let hasError = false;
-
-        parsedRows.forEach((row, i) => {
-            if (!selectedRows[row.id] || hasError) return; 
-
-            const category = rowMappings[row.id];
-            if (!category) {
-                toast({ variant: 'destructive', title: "Falta Categoría", description: `Asigna una cuenta contable a la transacción: ${row.description}` });
-                hasError = true;
-                return;
+        parsedRows.forEach((row,i)=>{
+            if (!selectedRows[row.id] || hasError) return;
+            const lock=lockForRow(row);
+            if(lock) { toast({variant:'destructive',title:'Periodo contable cerrado',description:lock}); hasError=true; return; }
+            const categoryAccount=(accounts||[]).find(a=>String(a.number)===String(rowMappings[row.id]||''));
+            if (!categoryAccount) { toast({variant:'destructive',title:'Falta cuenta contable',description:'Asigna una cuenta a '+row.description}); hasError=true; return; }
+            const code=String(categoryAccount.number);
+            if(code===target.code){toast({variant:'destructive',title:'Cuenta de contrapartida incorrecta',description:'La contrapartida debe ser diferente de la cuenta del extracto.'});hasError=true;return;}
+            const counterpart=counterpartEndpoint(code);
+            const liquidityKind=getLiquidityKindFromCode(code);
+            if ((liquidityKind && !counterpart) || (target.kind==='APOR' && (!counterpart || !['cash','bank'].includes(liquidityKind)))) {
+                toast({variant:'destructive',title:'Confirma el origen o destino real',description:'Los movimientos de aportes se registran como traspasos identificados de caja o banco, no como ingresos del culto.'});
+                hasError=true;return;
             }
-
-            const year = (typeof row.date === 'string' && row.date.includes('-')) 
-                ? row.date.split('-')[0] 
-                : getAccountingYear(row.date).toString();
-                
-            const typeKey = `${row.type}-${year}`;
-
-            if (nextVouchers[typeKey] === undefined) {
-                const typeTransactions = transactions.filter(t => {
-                    const computed = getTransactionTypeAndPrefix(t);
-                    let tType = computed.type;
-                    const tYear = (typeof t.date === 'string' && t.date.includes('-')) 
-                        ? t.date.split('-')[0] 
-                        : getAccountingYear(t.date).toString();
-                    return tType === row.type && tYear === year;
-                });
-                const maxNum = typeTransactions.reduce((max, t) => {
-                    const currentVnum = parseInt(t.voucherNumber, 10) || 0;
-                    return currentVnum > max ? currentVnum : max;
-                }, 0);
-                nextVouchers[typeKey] = maxNum + 1;
+            if ((transactions||[]).some(t=>validTransaction(t)&&t.bankReconciliationFingerprint===row.fingerprint)) return;
+            const transfer=!!counterpart;
+            const txType=transfer?'transfer':row.type;
+            const year=row.date.split('-')[0];
+            const typeKey=txType+'-'+year;
+            if(nextVouchers[typeKey]===undefined){
+                nextVouchers[typeKey]=(transactions||[]).filter(t=>getTransactionTypeAndPrefix(t).type===txType && String(getAccountingYear(t.date))===year).reduce((m,t)=>Math.max(m,parseInt(t.voucherNumber,10)||0),0)+1;
             }
-
-            const voucherNumber = nextVouchers[typeKey];
-            nextVouchers[typeKey]++;
-
-            const categoryAccount = (accounts || []).find(a => String(a.number) === String(category));
-            if (!categoryAccount) {
-                toast({ variant:'destructive', title:'Cuenta no encontrada', description:`No se pudo resolver la cuenta contable: ${category}` });
-                hasError = true;
-                return;
-            }
-            if ((transactions || []).some(t => t.bankReconciliationFingerprint === row.fingerprint)) return;
-
-            const bank = selectedBankInfo();
-            const bankAccount = { code: bank.code, name: bank.name };
-            const counterpart = { code: categoryAccount.number, name: categoryAccount.name };
-
+            const source=counterpart ? counterpart.id+'|'+counterpart.name : null;
+            const bankAccount={code:target.code,name:target.name};
+            const otherAccount={code,name:categoryAccount.name};
             transactionsToAdd.push({
-                id: `${now}-import-${i}`,
-                type: row.type,
-                date: row.date,
-                description: `${row.description} (Conciliación bancaria)`,
-                amount: row.amount,
-                category: categoryAccount.name,
-                categoryCode: categoryAccount.number,
-                destination: selectedBank,
-                debitAccount: row.type === 'income' ? bankAccount : counterpart,
-                creditAccount: row.type === 'income' ? counterpart : bankAccount,
-                isInternalTransfer: false,
-                isBankReconciliation: true,
-                reconciledBankId: bank.id,
-                bankReconciliationFingerprint: row.fingerprint,
-                voucherNumber: voucherNumber,
-                company_id: activeCompany?.id,
-                companyId: activeCompany?.id
+                id:now+'-import-'+i, type:txType, voucherNumber:nextVouchers[typeKey]++,
+                ...(transfer ? {voucherPrefix:'T',fromAccount:row.type==='income'?source:targetEndpoint,toAccount:row.type==='income'?targetEndpoint:source} : {}),
+                date:row.date, description:row.description+' (Conciliacion bancaria)', amount:row.amount,
+                category:categoryAccount.name, categoryCode:code,
+                destination:target.kind==='APOR'?target.bankId+'|'+owner.bankName:targetEndpoint,
+                debitAccount:row.type==='income'?bankAccount:otherAccount,
+                creditAccount:row.type==='income'?otherAccount:bankAccount,
+                isInternalTransfer:transfer, isBankReconciliation:true, reconciledBankId:target.key,
+                bankReconciliationFingerprint:row.fingerprint,
+                company_id:activeCompany?.id, companyId:activeCompany?.id
             });
         });
 
@@ -4937,7 +4946,7 @@ const BankReconciliationDialog = ({ open, onOpenChange, transactions, saveTransa
         }
     };
 
-    const sortedAccounts = [...(accounts || [])].sort((a, b) => a.number.localeCompare(b.number));
+    const sortedAccounts = [...(accounts || [])].filter(a=>String(a.number)!==statementTarget?.code && (statementTarget?.kind!=="APOR" || (["cash","bank"].includes(getLiquidityKindFromCode(a.number)) && counterpartEndpoint(a.number)))).sort((a, b) => a.number.localeCompare(b.number));
 
     return (
         <Dialog open={open} onOpenChange={onOpenChange}>
@@ -4954,28 +4963,28 @@ const BankReconciliationDialog = ({ open, onOpenChange, transactions, saveTransa
                         <Upload className="w-12 h-12 text-emerald-500 mb-4" />
                         <h3 className="text-lg font-bold text-slate-800 mb-2">Conciliar extracto bancario</h3>
                         <p className="text-slate-500 text-sm text-center max-w-xl mb-6">
-                            Selecciona primero la cuenta exacta del extracto. Luego carga Excel o CSV. El sistema compara fecha, valor, sentido del movimiento y la cuenta bancaria para evitar falsos emparejamientos.
+                            PDF de la cooperativa: identificamos automaticamente ahorros o aportes. Para Excel y CSV, selecciona la cuenta antes de cargar.
                         </p>
                         <div className="w-full max-w-md mb-5">
-                            <Label className="font-semibold">Cuenta bancaria del extracto *</Label>
-                            <Select value={selectedBank} onValueChange={setSelectedBank}>
-                                <SelectTrigger className="mt-1 bg-white"><SelectValue placeholder="Selecciona el banco..." /></SelectTrigger>
+                            <Label className="font-semibold">Cuenta bancaria (Excel / CSV)</Label>
+                            <Select value={selectedBank} onValueChange={setSelectedBank} disabled={readingStatement}>
+                                <SelectTrigger className="mt-1 bg-white"><SelectValue placeholder="Selecciona la cuenta..." /></SelectTrigger>
                                 <SelectContent>
                                     {(bankAccounts || []).map(acc => (
-                                        <SelectItem key={acc.id} value={`${acc.id}|${acc.bankName}`}>{acc.bankName}</SelectItem>
+                                        <SelectItem key={acc.id} value={acc.id+'|'+acc.bankName}>{acc.bankName} - {acc.accountNumber}</SelectItem>
                                     ))}
                                 </SelectContent>
                             </Select>
-                            {(bankAccounts || []).length === 0 && <p className="text-xs text-red-600 mt-2">No hay cuentas bancarias configuradas. Créala primero en Cuentas Bancarias.</p>}
                         </div>
-                        <Label className={`cursor-pointer px-6 py-3 rounded-lg font-medium shadow-sm transition-colors ${selectedBank ? 'bg-emerald-600 hover:bg-emerald-700 text-white' : 'bg-slate-200 text-slate-500 pointer-events-none'}`}>
-                            Seleccionar Extracto
-                            <input type="file" accept=".xlsx, .xls, .csv" className="hidden" onChange={handleFileUpload} disabled={!selectedBank} />
+                        <Label className={'cursor-pointer px-6 py-3 rounded-lg font-medium shadow-sm transition-colors '+(readingStatement?'bg-slate-300 text-slate-500 pointer-events-none':'bg-emerald-600 hover:bg-emerald-700 text-white')}>
+                            {readingStatement?'Verificando extracto...':'Seleccionar extracto'}
+                            <input type="file" accept=".pdf,.xlsx,.xls,.csv,application/pdf" className="hidden" onChange={handleFileUpload} disabled={readingStatement} />
                         </Label>
-                        <p className="text-xs text-slate-400 mt-3">El saldo del extracto no se interpreta como movimiento; sólo se importan débitos/créditos/valores identificables.</p>
+                        <p className="text-xs text-slate-400 mt-3">Se verifican movimientos y saldos sin importar el saldo inicial como una transaccion.</p>
                     </div>
                 )}
 
+                {step === 1 && statementInfo && <div className="p-3 rounded-lg bg-emerald-50 text-sm text-slate-700"><strong>{statementInfo.targetLabel}</strong><p>{statementInfo.movementCount} movimientos verificados. {statementInfo.excluded} anteriores o iguales al corte de apertura. Saldo final: {statementInfo.closing.toLocaleString("es-CO",{style:"currency",currency:"COP"})}.</p>{statementInfo.openingMismatch&&<p className="text-amber-800">Revise el saldo inicial configurado: no coincide con el PDF al corte.</p>}</div>}
                 {step === 2 && (
                     <div className="flex flex-col flex-1 overflow-hidden mt-2">
                         <div className="bg-emerald-50 text-emerald-800 p-4 rounded-lg flex items-start gap-3 mb-4">
@@ -4986,21 +4995,12 @@ const BankReconciliationDialog = ({ open, onOpenChange, transactions, saveTransa
                             </div>
                         </div>
 
-                        <div className="flex items-center gap-4 mb-4 bg-white p-4 border rounded-lg shadow-sm">
-                            <Label className="whitespace-nowrap font-bold text-slate-700">Cuenta del Extracto:</Label>
-                            <Select value={selectedBank} disabled>
-                                <SelectTrigger className="w-[300px] border-slate-300 bg-slate-50">
-                                    <SelectValue />
-                                </SelectTrigger>
-                                <SelectContent>
-                                    {(bankAccounts || []).map(acc => (
-                                        <SelectItem key={acc.id} value={`${acc.id}|${acc.bankName}`}>{acc.bankName}</SelectItem>
-                                    ))}
-                                </SelectContent>
-                            </Select>
-                            <span className="text-xs text-slate-500">Para cambiar de banco, vuelve atrás y carga nuevamente el extracto.</span>
+                        <div className="mb-4 bg-white p-3 border rounded-lg">
+                            <p className="font-semibold text-slate-800">{statementTarget?.label}</p>
+                            <p className="text-xs text-slate-600">PUC: {statementTarget?.code}{statementTarget?.kind==='APOR'?' - Aportes (inversion), no ingresos del culto':''}</p>
+                            {statementInfo && <p className="mt-2 text-xs text-slate-600">{statementInfo.movementCount} movimientos verificados | Saldo final: {statementInfo.closing.toLocaleString('es-CO',{style:'currency',currency:'COP'})} | {statementInfo.excluded} movimientos previos al corte de apertura (no se vuelven a importar).</p>}
+                            {statementInfo?.openingMismatch && <p className="mt-2 text-xs text-amber-800">El saldo del PDF al corte de apertura no coincide con el saldo configurado. Revise los saldos iniciales antes de confirmar.</p>}
                         </div>
-
                         <div className="flex-1 overflow-y-auto border rounded-lg relative">
                             <table className="w-full text-sm text-left">
                                 <thead className="bg-slate-100 sticky top-0 shadow-sm">
@@ -5024,13 +5024,13 @@ const BankReconciliationDialog = ({ open, onOpenChange, transactions, saveTransa
                                                 <td className="p-3 text-center">
                                                     <input 
                                                         type="checkbox" 
-                                                        checked={!!selectedRows[row.id]} 
+                                                        checked={!!selectedRows[row.id]} disabled={!!lockForRow(row)}
                                                         onChange={(e) => setSelectedRows({...selectedRows, [row.id]: e.target.checked})}
                                                         className="w-4 h-4 text-emerald-600 rounded focus:ring-emerald-500"
                                                     />
                                                 </td>
                                                 <td className="p-3 text-slate-600 whitespace-nowrap">{formatSafeDate(row.date)}</td>
-                                                <td className="p-3 font-medium text-slate-800">{row.description}</td>
+                                                <td className="p-3 font-medium text-slate-800">{row.description}{lockForRow(row)&&<p className="text-xs text-amber-700">Periodo cerrado</p>}</td>
                                                 <td className={`p-3 text-right font-mono font-bold ${row.type === 'income' ? 'text-green-600' : 'text-red-600'}`}>
                                                     {row.type === 'income' ? '+' : '-'}{row.amount.toLocaleString('es-CO', {minimumFractionDigits: 2})}
                                                 </td>
@@ -5060,7 +5060,7 @@ const BankReconciliationDialog = ({ open, onOpenChange, transactions, saveTransa
                             </span>
                             <div className="flex gap-2">
                                 <Button variant="outline" onClick={() => setStep(1)}>Atrás</Button>
-                                <Button disabled={savingImports} onClick={handleSaveImports} className="bg-emerald-600 hover:bg-emerald-700">
+                                <Button disabled={savingImports || !Object.values(selectedRows).some(Boolean)} onClick={handleSaveImports} className="bg-emerald-600 hover:bg-emerald-700">
                                     <CheckCircle2 className="w-4 h-4 mr-2" /> Importar Seleccionados
                                 </Button>
                             </div>
