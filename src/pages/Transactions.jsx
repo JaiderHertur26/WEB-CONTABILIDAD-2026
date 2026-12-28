@@ -29,6 +29,7 @@ import { isNativeApp, shareBase64File } from '@/lib/nativeFiles';
 import { createPrintTarget } from '@/lib/nativePrint';
 import { parseBankStatementRows, reconciliationToday, resolveReconciliationPosting, reconciliationPostingMetadata } from '@/lib/bankReconciliation';
 import { positionedPdfLines, parseCooperativePdfPages, resolveCooperativeTarget } from '@/lib/cooperativePdfStatement';
+import { compareCooperativeOpening, applyCooperativeOpeningCorrection } from '@/lib/cooperativeOpeningCorrection';
 import { getCompanyScopeIds } from '@/lib/companyHierarchy';
 import { resolveAccountForTransaction } from '@/lib/accountScope';
 import TransactionsProfessionalHeader from '@/components/transactions/TransactionsProfessionalHeader';
@@ -191,7 +192,7 @@ const Transactions = () => {
     const [accounts] = useCompanyData('accounts');
     const [fixedAssets, saveFixedAssets] = useCompanyData('fixedAssets');
     const [initialBalances] = useCompanyData('initialBalance');
-    const [bankAccounts] = useCompanyData('bankAccounts');
+    const [bankAccounts, saveBankAccounts] = useCompanyData('bankAccounts');
     const [cashAccounts] = useCompanyData('cash_accounts');
     const [inventory, saveInventory] = useCompanyData('inventory');
     const [contacts] = useCompanyData('contacts');
@@ -3888,6 +3889,8 @@ const Transactions = () => {
                 saveTransactions={saveTransactions}
                 accounts={accounts}
                 bankAccounts={bankAccounts}
+                saveBankAccounts={saveBankAccounts}
+                canModifyOpening={canEdit && !isConsolidated}
                 cashAccounts={cashAccounts}
                 activeCompany={activeCompany}
                 fiscalYears={fiscalYears}
@@ -4692,7 +4695,7 @@ const AutoBillingConfigDialog = ({ open, onOpenChange, accounts, autoBillingCate
 // =========================================================================
 // NUEVO COMPONENTE: Conciliación Bancaria Semi-Automática (Excel/CSV)
 // =========================================================================
-const BankReconciliationDialog = ({ open, onOpenChange, transactions, saveTransactions, accounts, bankAccounts, cashAccounts, activeCompany, fiscalYears, monthlyClosings }) => {
+const BankReconciliationDialog = ({ open, onOpenChange, transactions, saveTransactions, accounts, bankAccounts, saveBankAccounts, canModifyOpening, cashAccounts, activeCompany, fiscalYears, monthlyClosings }) => {
     const [step, setStep] = useState(1); 
     const [parsedRows, setParsedRows] = useState([]);
     const [selectedBank, setSelectedBank] = useState('');
@@ -4702,6 +4705,7 @@ const BankReconciliationDialog = ({ open, onOpenChange, transactions, saveTransa
     const [readingStatement, setReadingStatement] = useState(false);
     const [rowMappings, setRowMappings] = useState({});
     const [savingImports, setSavingImports] = useState(false);
+    const [savingOpening, setSavingOpening] = useState(false);
     const [selectedRows, setSelectedRows] = useState({});
     const { toast } = useToast();
 
@@ -4749,7 +4753,7 @@ const BankReconciliationDialog = ({ open, onOpenChange, transactions, saveTransa
     const handleFileUpload = async (e) => {
         const file = e.target.files?.[0];
         e.target.value = '';
-        if (!file || readingStatement) return;
+        if (!file || readingStatement || savingOpening) return;
         setReadingStatement(true);
         setStatementInfo(null);
         setStatementTarget(null);
@@ -4809,11 +4813,8 @@ const BankReconciliationDialog = ({ open, onOpenChange, transactions, saveTransa
         setStatementTarget(target);
         if (statement) {
             const excluded = recognized.length-bankRows.length;
-            const owner=(bankAccounts || []).find(b=>String(b.id)===target.bankId);
-            const recordedOpening=Number(target.kind==='APOR' ? owner?.initialInvestmentBalance||0 : owner?.initialBalance||0);
-            const pdfOpening=statement.opening + recognized.filter(r=>r.date<=target.cutoff).reduce((sum,r)=>sum+(r.type==='income'?r.amount:-r.amount),0);
-            const openingMismatch=target.cutoff && target.cutoff>=statement.from && target.cutoff<=statement.to && Math.abs(pdfOpening-recordedOpening)>0.005;
-            setStatementInfo({...statement, excluded, openingMismatch, pdfOpening, recordedOpening, targetLabel:target.label});
+            const comparison=compareCooperativeOpening(statement,target,bankAccounts);
+            setStatementInfo({...statement, excluded, comparison, openingMismatch:!!comparison?.openingMismatch, targetLabel:target.label});
         }
         const missingTransactions = [];
         const matchedTransactionIds = new Set();
@@ -4878,6 +4879,46 @@ const BankReconciliationDialog = ({ open, onOpenChange, transactions, saveTransa
             setParsedRows(missingTransactions);
             setStep(2);
         }
+    };
+
+    const handleOpeningCorrection = async () => {
+        if (!canModifyOpening || savingOpening || !statementInfo?.comparison?.openingMismatch || !statementTarget) return;
+        const comparison=statementInfo.comparison;
+        const lockForDate=date=>getAccountingPeriodLockReason(date,{fiscalYears,monthlyClosings});
+        try {
+            const current=resolveCooperativeTarget(statementInfo,bankAccounts||[],accounts||[],activeCompany?.doc||activeCompany?.doc_nit||activeCompany?.nit);
+            if(current.bankId!==statementTarget.bankId || current.code!==statementTarget.code || current.configuredNumber!==statementTarget.configuredNumber) throw new Error('La cuenta ha cambiado. Carga nuevamente el extracto.');
+            const updated=applyCooperativeOpeningCorrection({bankAccounts,statement:statementInfo,target:current,expected:comparison,lockForDate,monthlyClosings});
+            const audit=updated.find(b=>String(b.id)===comparison.bankId).openingCorrections.at(-1);
+            const formatMoney=n=>n.toLocaleString('es-CO',{style:'currency',currency:'COP'});
+            const confirmed=window.confirm('CORREGIR SALDO DE APERTURA\n\n'+statementTarget.label+'\nCorte: '+formatSafeDate(comparison.cutoff)+'\nSaldo registrado: '+formatMoney(comparison.recordedOpening)+'\nSaldo del extracto: '+formatMoney(comparison.pdfOpening)+'\nDiferencia: '+formatMoney(comparison.difference)+'\n\nNo se crea un ingreso ni se modifican comprobantes o sellos.'+(audit.affectedOfficialPeriods.length?' Los informes previamente emitidos de '+audit.affectedOfficialPeriods.join(', ')+' deben revisarse por el cambio de apertura.':'')+'\n\n¿Confirmas la corrección documental?');
+            if (!confirmed) return;
+            setSavingOpening(true);
+            const saved=await saveBankAccounts(updated,{requireCloud:true});
+            if(!saved) {
+                toast({variant:'destructive',title:'Corrección pendiente de sincronización',description:'No se confirmó el guardado en la nube. Revisa la conexión y vuelve a abrir la conciliación para verificar.'});
+                return;
+            }
+            setStatementInfo(prev=>({...prev,comparison:{...comparison,recordedOpening:comparison.pdfOpening,difference:0,openingMismatch:false},openingMismatch:false,openingSaved:true}));
+            toast({title:'Saldo de apertura corregido',description:'El saldo coincide con el extracto y se conservó el registro del ajuste.'});
+        } catch(error) {
+            toast({variant:'destructive',title:'No se pudo corregir la apertura',description:error?.message});
+        } finally {setSavingOpening(false);}
+    };
+
+    const openingPanel = () => {
+        const c=statementInfo?.comparison;
+        if (!c) return statementInfo ? <p className="mt-2 text-xs text-slate-600">El extracto no permite verificar el corte de apertura configurado.</p> : null;
+        const fmt=n=>n.toLocaleString('es-CO',{style:'currency',currency:'COP'});
+        const lock=getAccountingPeriodLockReason(c.cutoff,{fiscalYears,monthlyClosings});
+        return <div className={`mt-2 rounded-md border p-3 text-xs ${c.openingMismatch?'border-amber-300 bg-amber-50 text-amber-900':'border-emerald-200 bg-emerald-50 text-emerald-800'}`}>
+            <p className="font-semibold">Saldo de apertura al {formatSafeDate(c.cutoff)}</p>
+            <dl className="mt-2 grid grid-cols-2 gap-x-2 gap-y-1"><dt>Registrado</dt><dd className="text-right font-medium">{fmt(c.recordedOpening)}</dd><dt>Según extracto</dt><dd className="text-right font-medium">{fmt(c.pdfOpening)}</dd><dt>Diferencia</dt><dd className="text-right font-semibold">{fmt(c.difference)}</dd></dl>
+            {c.openingMismatch ? <>
+                <p className="mt-2">Corrige únicamente el saldo de apertura de este producto; no se duplican los movimientos anteriores al corte. Si ya hay informes emitidos, deberán revisarse.</p>
+                {lock ? <p className="mt-2 font-semibold">{lock} Requiere revisión contable.</p> : canModifyOpening ? <Button size="sm" variant="outline" className="mt-2 bg-white" disabled={savingOpening || savingImports} onClick={handleOpeningCorrection}>{savingOpening?'Guardando…':'Corregir saldo de apertura según PDF'}</Button> : <p className="mt-2">Requiere Acceso Total y vista individual.</p>}
+            </> : <p className="mt-2 font-medium">{statementInfo.openingSaved?'Saldo corregido y sincronizado.':'Saldo de apertura coincide con el extracto.'}</p>}
+        </div>;
     };
 
     const counterpartEndpoint = code => {
@@ -4998,7 +5039,7 @@ const BankReconciliationDialog = ({ open, onOpenChange, transactions, saveTransa
                         </div>
                         <Label className={'cursor-pointer px-6 py-3 rounded-lg font-medium shadow-sm transition-colors '+(readingStatement?'bg-slate-300 text-slate-500 pointer-events-none':'bg-emerald-600 hover:bg-emerald-700 text-white')}>
                             {readingStatement?'Verificando extracto...':'Seleccionar extracto'}
-                            <input type="file" accept=".pdf,.xlsx,.xls,.csv,application/pdf" className="hidden" onChange={handleFileUpload} disabled={readingStatement} />
+                            <input type="file" accept=".pdf,.xlsx,.xls,.csv,application/pdf" className="hidden" onChange={handleFileUpload} disabled={readingStatement || savingOpening} />
                         </Label>
                         <p className="text-xs text-slate-400 mt-3">Se verifican movimientos y saldos sin importar el saldo inicial como una transaccion.</p>
                     </div>
@@ -5022,7 +5063,7 @@ const BankReconciliationDialog = ({ open, onOpenChange, transactions, saveTransa
                         </div>
                     </div>
                 )}
-                {step === 1 && statementInfo && <div className="p-3 rounded-lg bg-emerald-50 text-sm text-slate-700"><strong>{statementInfo.targetLabel}</strong><p>{statementInfo.movementCount} movimientos verificados. {statementInfo.excluded} anteriores o iguales al corte de apertura. Saldo final: {statementInfo.closing.toLocaleString("es-CO",{style:"currency",currency:"COP"})}.</p>{statementInfo.openingMismatch&&<p className="text-amber-800">Revise el saldo inicial configurado: no coincide con el PDF al corte.</p>}</div>}
+                {step === 1 && statementInfo && <div className="p-3 rounded-lg bg-emerald-50 text-sm text-slate-700"><strong>{statementInfo.targetLabel}</strong><p>{statementInfo.movementCount} movimientos verificados. {statementInfo.excluded} anteriores o iguales al corte de apertura. Saldo final: {statementInfo.closing.toLocaleString("es-CO",{style:"currency",currency:"COP"})}.</p>{openingPanel()}</div>}
                 {step === 2 && (
                     <div className="flex flex-col flex-1 overflow-hidden mt-2">
                         <div className="bg-emerald-50 text-emerald-800 p-4 rounded-lg flex items-start gap-3 mb-4">
@@ -5037,7 +5078,7 @@ const BankReconciliationDialog = ({ open, onOpenChange, transactions, saveTransa
                             <p className="font-semibold text-slate-800">{statementTarget?.label}</p>
                             <p className="text-xs text-slate-600">PUC: {statementTarget?.code}{statementTarget?.kind==='APOR'?' - Aportes (inversion), no ingresos del culto':''}</p>
                             {statementInfo && <p className="mt-2 text-xs text-slate-600">{statementInfo.movementCount} movimientos verificados | Saldo final: {statementInfo.closing.toLocaleString('es-CO',{style:'currency',currency:'COP'})} | {statementInfo.excluded} movimientos previos al corte de apertura (no se vuelven a importar).</p>}
-                            {statementInfo?.openingMismatch && <p className="mt-2 text-xs text-amber-800">El saldo del PDF al corte de apertura no coincide con el saldo configurado. Revise los saldos iniciales antes de confirmar.</p>}
+                            {openingPanel()}
                         </div>
                         <div className="flex-1 overflow-y-auto border rounded-lg relative">
                             <table className="w-full text-sm text-left">
@@ -5103,7 +5144,7 @@ const BankReconciliationDialog = ({ open, onOpenChange, transactions, saveTransa
                             </span>
                             <div className="flex gap-2">
                                 <Button variant="outline" onClick={() => setStep(1)}>Atrás</Button>
-                                <Button disabled={savingImports || !Object.values(selectedRows).some(Boolean)} onClick={handleSaveImports} className="bg-emerald-600 hover:bg-emerald-700">
+                                <Button disabled={savingImports || savingOpening || !Object.values(selectedRows).some(Boolean)} onClick={handleSaveImports} className="bg-emerald-600 hover:bg-emerald-700">
                                     <CheckCircle2 className="w-4 h-4 mr-2" /> {selectedAdjustments>0?"Importar y registrar ajustes":"Importar Seleccionados"}
                                 </Button>
                             </div>

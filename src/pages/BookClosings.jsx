@@ -1,6 +1,7 @@
 import { registeredFrom, clampRegisteredDate, isRegisteredMovement } from '@/lib/registeredReportingScope';
 import { parseAccountingDate, getAccountingYear, accountingDateValue } from '@/lib/accountingDate';
 import { getMonthlyClosing, isFiscalYearClosed } from '@/lib/accountingPeriod';
+import { openingCorrectionReviewNotes } from '@/lib/cooperativeOpeningCorrection';
 import { summarizeResults, assessCoverage, resolveReportingAccount, resultTotals, summarizeMonthlyResults, reportDateKey } from '@/lib/financialReportingControls';
 import React, { useState, useEffect } from 'react';
 import { Helmet } from 'react-helmet';
@@ -214,9 +215,9 @@ const BookClosings = () => {
         const activeMonthlySummary=summarizeMonthlyResults(allRelevant,resolver).map(m=>({mes:months[Number(m.month.slice(5))-1].toUpperCase()+' '+m.month.slice(0,4),ingresos:m.income,gastos:m.expense,utilidad:m.net}));
         const coverage=assessCoverage({start:format(start,'yyyy-MM-dd'),end:format(end,'yyyy-MM-dd'),openings:[...(initialBalance||[]),...(bankAccounts||[])].filter(isRelevantCompany),transactions:allRelevant,requireFullMonths:activeTab==='year'||activeTab==='month'});
         const scopeNotes=accountingFloor?['Contabilidad registrada desde el 01/08/2026. Los saldos recibidos constituyen la apertura.']:[];
-        const controlNotes=[...coverage.issues,...(classified.issues.length?['Existen '+classified.issues.length+' movimientos pendientes de revisión contable.']:[])];
+        const controlNotes=[...coverage.issues,...openingCorrectionReviewNotes((bankAccounts||[]).filter(isRelevantCompany),format(start,'yyyy-MM-dd'),format(end,'yyyy-MM-dd')),...(classified.issues.length?['Existen '+classified.issues.length+' movimientos pendientes de revisión contable.']:[])];
         const detailNotes=(classified.detailNotes||[]).map(n=>n.category+' — '+n.amount.toLocaleString('es-CO',{style:'currency',currency:'COP'})+': clasificado en su grupo financiero; el auxiliar exacto no consta en el comprobante.');
-        const reviewLabel=controlNotes.length?'BORRADOR - COBERTURA O CLASIFICACIÓN PENDIENTE':'INFORMATIVO - SUJETO A REVISIÓN CONTABLE';
+        const reviewLabel=controlNotes.length?'BORRADOR - REVISIÓN CONTABLE PENDIENTE':'INFORMATIVO - SUJETO A REVISIÓN CONTABLE';
 
         // 2. CLASIFICACIÓN DEL ESTADO DE RESULTADOS (P&L) Y CONCILIACIONES
         allRelevant.forEach(t => {
