@@ -165,3 +165,32 @@ export const parseBankStatementRows = (rows, bankId) => {
   }
   return candidates;
 };
+
+// Use Colombia's civil date, not UTC or the user's device timezone.
+export const reconciliationToday = (now = new Date()) => {
+  const parts = new Intl.DateTimeFormat('en-CA', { timeZone:'America/Bogota', year:'numeric', month:'2-digit', day:'2-digit' }).formatToParts(now);
+  const pick=type=>parts.find(part=>part.type===type)?.value;
+  return [pick('year'),pick('month'),pick('day')].join('-');
+};
+
+// A closed monthly ledger must remain unchanged. A reviewed omission in the
+// same fiscal year can be posted as a late adjustment on today's open date.
+// Closed prior fiscal years are not automatically treated as current income.
+export const resolveReconciliationPosting = (originalDate, today, lockForDate) => {
+  const blocked = reason => ({ date:null, originalDate, adjusted:false, eligible:false, reason });
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(originalDate||'') || !parseBankDate(originalDate) ||
+      !/^\d{4}-\d{2}-\d{2}$/.test(today||'') || !parseBankDate(today)) return blocked('Fecha no valida.');
+  if (originalDate>today) return blocked('Fecha del extracto posterior a hoy.');
+  const originalLock=lockForDate(originalDate);
+  if (!originalLock) return { date:originalDate, originalDate, adjusted:false, eligible:true, reason:null };
+  if (originalDate.slice(0,4)!==today.slice(0,4)) return blocked('Vigencia anterior cerrada: requiere revision contable.');
+  if (lockForDate(today)) return blocked('El periodo actual tambien esta cerrado: requiere un periodo abierto.');
+  return { date:today, originalDate, adjusted:true, eligible:true, reason:originalLock };
+};
+
+export const reconciliationPostingMetadata = (row, posting) => {
+  if (!posting?.eligible || !posting.date || posting.originalDate!==row.date) throw new Error('Fecha de contabilizacion no autorizada.');
+  if (!posting.adjusted) return { date:row.date, bankStatementDate:row.date, bankPostingDate:row.date, isLateBankReconciliation:false, description:row.description+' (Conciliacion bancaria)', bankReconciliationFingerprint:row.fingerprint };
+  const original=posting.originalDate.split('-').reverse().join('/');
+  return { date:posting.date, bankStatementDate:row.date, bankPostingDate:posting.date, isLateBankReconciliation:true, bankReconciliationReason:'Omision detectada en periodo cerrado. '+posting.reason, description:row.description+' (Ajuste conciliacion bancaria; fecha original '+original+')', bankReconciliationFingerprint:row.fingerprint };
+};

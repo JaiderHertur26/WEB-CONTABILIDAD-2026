@@ -27,7 +27,7 @@ import html2canvas from 'html2canvas';
 import { jsPDF } from 'jspdf';
 import { isNativeApp, shareBase64File } from '@/lib/nativeFiles';
 import { createPrintTarget } from '@/lib/nativePrint';
-import { parseBankStatementRows } from '@/lib/bankReconciliation';
+import { parseBankStatementRows, reconciliationToday, resolveReconciliationPosting, reconciliationPostingMetadata } from '@/lib/bankReconciliation';
 import { positionedPdfLines, parseCooperativePdfPages, resolveCooperativeTarget } from '@/lib/cooperativePdfStatement';
 import { getCompanyScopeIds } from '@/lib/companyHierarchy';
 import { resolveAccountForTransaction } from '@/lib/accountScope';
@@ -4743,7 +4743,8 @@ const BankReconciliationDialog = ({ open, onOpenChange, transactions, saveTransa
         return target.kind === 'APOR' ? Number(deltas.investments || 0) : Number(deltas.banks?.[target.bankId] || 0);
     };
 
-    const lockForRow = row => getAccountingPeriodLockReason(row.date, { fiscalYears, monthlyClosings });
+    const postingForRow = (row, today=reconciliationToday()) => resolveReconciliationPosting(row.date,today,date=>getAccountingPeriodLockReason(date,{fiscalYears,monthlyClosings}));
+    const postingDay=reconciliationToday();
 
     const handleFileUpload = async (e) => {
         const file = e.target.files?.[0];
@@ -4839,7 +4840,7 @@ const BankReconciliationDialog = ({ open, onOpenChange, transactions, saveTransa
                 const delta=statementDelta(t,target);
                 const expected=candidate.type === "income" ? candidate.amount : -candidate.amount;
                 if (!Number.isFinite(delta) || Math.abs(delta-expected)>=0.005) return false;
-                const tDate = parseAccountingDate(t.date);
+                const tDate = parseAccountingDate(t.bankStatementDate || t.date);
                 return differenceInDays(parsedDate, tDate) === 0;
             });
 
@@ -4856,7 +4857,7 @@ const BankReconciliationDialog = ({ open, onOpenChange, transactions, saveTransa
             setStep(1); 
         } else {
             const initialSelected = {};
-            missingTransactions.forEach(t => initialSelected[t.id] = !lockForRow(t));
+            missingTransactions.forEach(t => initialSelected[t.id] = postingForRow(t,postingDay).eligible);
             setSelectedRows(initialSelected);
 
             const initialMappings = {};
@@ -4904,8 +4905,9 @@ const BankReconciliationDialog = ({ open, onOpenChange, transactions, saveTransa
 
         parsedRows.forEach((row,i)=>{
             if (!selectedRows[row.id] || hasError) return;
-            const lock=lockForRow(row);
-            if(lock) { toast({variant:'destructive',title:'Periodo contable cerrado',description:lock}); hasError=true; return; }
+            const posting=postingForRow(row);
+            if (!posting.eligible) { toast({variant:'destructive',title:'Movimiento no importable',description:posting.reason});hasError=true;return; }
+            if (posting.adjusted && posting.date!==postingDay) {toast({variant:'destructive',title:'La fecha de contabilizacion cambio',description:'Vuelve a cargar el extracto para confirmar la nueva fecha.'});hasError=true;return;}
             const categoryAccount=(accounts||[]).find(a=>String(a.number)===String(rowMappings[row.id]||''));
             if (!categoryAccount) { toast({variant:'destructive',title:'Falta cuenta contable',description:'Asigna una cuenta a '+row.description}); hasError=true; return; }
             const code=String(categoryAccount.number);
@@ -4919,7 +4921,7 @@ const BankReconciliationDialog = ({ open, onOpenChange, transactions, saveTransa
             if ((transactions||[]).some(t=>validTransaction(t)&&t.bankReconciliationFingerprint===row.fingerprint)) return;
             const transfer=!!counterpart;
             const txType=transfer?'transfer':row.type;
-            const year=row.date.split('-')[0];
+            const year=posting.date.split('-')[0];
             const typeKey=txType+'-'+year;
             if(nextVouchers[typeKey]===undefined){
                 nextVouchers[typeKey]=(transactions||[]).filter(t=>getTransactionTypeAndPrefix(t).type===txType && String(getAccountingYear(t.date))===year).reduce((m,t)=>Math.max(m,parseInt(t.voucherNumber,10)||0),0)+1;
@@ -4930,13 +4932,12 @@ const BankReconciliationDialog = ({ open, onOpenChange, transactions, saveTransa
             transactionsToAdd.push({
                 id:now+'-import-'+i, type:txType, voucherNumber:nextVouchers[typeKey]++,
                 ...(transfer ? {voucherPrefix:'T',fromAccount:row.type==='income'?source:targetEndpoint,toAccount:row.type==='income'?targetEndpoint:source} : {}),
-                date:row.date, description:row.description+' (Conciliacion bancaria)', amount:row.amount,
+                ...reconciliationPostingMetadata(row,posting), amount:row.amount,
                 category:categoryAccount.name, categoryCode:code,
                 destination:target.kind==='APOR'?target.bankId+'|'+owner.bankName:targetEndpoint,
                 debitAccount:row.type==='income'?bankAccount:otherAccount,
                 creditAccount:row.type==='income'?otherAccount:bankAccount,
                 isInternalTransfer:transfer, isBankReconciliation:true, reconciledBankId:target.key,
-                bankReconciliationFingerprint:row.fingerprint,
                 company_id:activeCompany?.id, companyId:activeCompany?.id
             });
         });
@@ -4964,6 +4965,7 @@ const BankReconciliationDialog = ({ open, onOpenChange, transactions, saveTransa
         }
     };
 
+    const selectedAdjustments=parsedRows.filter(r=>selectedRows[r.id] && postingForRow(r,postingDay).adjusted).length;
     const sortedAccounts = [...(accounts || [])].filter(a=>String(a.number)!==statementTarget?.code && (statementTarget?.kind!=="APOR" || (["cash","bank"].includes(getLiquidityKindFromCode(a.number)) && counterpartEndpoint(a.number)))).sort((a, b) => a.number.localeCompare(b.number));
 
     return (
@@ -5042,7 +5044,7 @@ const BankReconciliationDialog = ({ open, onOpenChange, transactions, saveTransa
                                 <thead className="bg-slate-100 sticky top-0 shadow-sm">
                                     <tr>
                                         <th className="p-3 w-10"></th>
-                                        <th className="p-3 font-semibold text-slate-700">Fecha</th>
+                                        <th className="p-3 font-semibold text-slate-700">Fecha del extracto</th>
                                         <th className="p-3 font-semibold text-slate-700">Descripción Original</th>
                                         <th className="p-3 font-semibold text-slate-700 text-right">Monto</th>
                                         <th className="p-3 font-semibold text-slate-700">Categoría (PUC)</th>
@@ -5050,7 +5052,9 @@ const BankReconciliationDialog = ({ open, onOpenChange, transactions, saveTransa
                                 </thead>
                                 <tbody className="divide-y">
                                     <AnimatePresence>
-                                        {parsedRows.map(row => (
+                                        {parsedRows.map(row => {
+                                            const posting=postingForRow(row,postingDay);
+                                            return (
                                             <motion.tr 
                                                 key={row.id} 
                                                 initial={{ opacity: 0 }} 
@@ -5060,13 +5064,13 @@ const BankReconciliationDialog = ({ open, onOpenChange, transactions, saveTransa
                                                 <td className="p-3 text-center">
                                                     <input 
                                                         type="checkbox" 
-                                                        checked={!!selectedRows[row.id]} disabled={!!lockForRow(row)}
+                                                        checked={!!selectedRows[row.id]} disabled={!posting.eligible}
                                                         onChange={(e) => setSelectedRows({...selectedRows, [row.id]: e.target.checked})}
                                                         className="w-4 h-4 text-emerald-600 rounded focus:ring-emerald-500"
                                                     />
                                                 </td>
-                                                <td className="p-3 text-slate-600 whitespace-nowrap">{formatSafeDate(row.date)}</td>
-                                                <td className="p-3 font-medium text-slate-800">{row.description}{lockForRow(row)&&<p className="text-xs text-amber-700">Periodo cerrado</p>}</td>
+                                                <td className="p-3 text-slate-600 whitespace-nowrap">{formatSafeDate(row.date)}{posting.adjusted&&<p className="text-xs font-semibold text-amber-700">Contabilizar: {formatSafeDate(posting.date)}</p>}</td>
+                                                <td className="p-3 font-medium text-slate-800">{row.description}{posting.adjusted?<p className="text-xs text-amber-700">Ajuste de conciliación - período cerrado</p>:!posting.eligible?<p className="text-xs text-amber-700">{posting.reason}</p>:null}</td>
                                                 <td className={`p-3 text-right font-mono font-bold ${row.type === 'income' ? 'text-green-600' : 'text-red-600'}`}>
                                                     {row.type === 'income' ? '+' : '-'}{row.amount.toLocaleString('es-CO', {minimumFractionDigits: 2})}
                                                 </td>
@@ -5075,7 +5079,7 @@ const BankReconciliationDialog = ({ open, onOpenChange, transactions, saveTransa
                                                         className={`w-full p-2 text-xs border rounded-md ${!rowMappings[row.id] && selectedRows[row.id] ? 'border-red-400 bg-red-50' : 'border-slate-300 bg-white'}`}
                                                         value={rowMappings[row.id] || ''}
                                                         onChange={(e) => setRowMappings({...rowMappings, [row.id]: e.target.value})}
-                                                        disabled={!selectedRows[row.id]}
+                                                        disabled={!selectedRows[row.id] || !posting.eligible}
                                                     >
                                                         <option value="" disabled>Selecciona una categoría...</option>
                                                         {sortedAccounts.map(acc => (
@@ -5084,12 +5088,15 @@ const BankReconciliationDialog = ({ open, onOpenChange, transactions, saveTransa
                                                     </select>
                                                 </td>
                                             </motion.tr>
-                                        ))}
+                                            );
+                                        })}
                                     </AnimatePresence>
                                 </tbody>
                             </table>
                         </div>
-                        
+                        {selectedAdjustments>0&&<div className="mt-3 bg-amber-50 border border-amber-200 rounded-md p-2 text-xs text-amber-900">
+                            {selectedAdjustments} movimiento(s) de un período cerrado se registrarán el {formatSafeDate(postingDay)} como ajustes por conciliación. Confirma solo si son omisiones reales cuya corrección procede en el período abierto; se conserva la fecha bancaria original y no se cambia el cierre.
+                        </div>}
                         <div className="mt-4 pt-4 border-t flex justify-between items-center">
                             <span className="text-sm text-slate-500 font-medium">
                                 {Object.values(selectedRows).filter(Boolean).length} transacciones seleccionadas
@@ -5097,7 +5104,7 @@ const BankReconciliationDialog = ({ open, onOpenChange, transactions, saveTransa
                             <div className="flex gap-2">
                                 <Button variant="outline" onClick={() => setStep(1)}>Atrás</Button>
                                 <Button disabled={savingImports || !Object.values(selectedRows).some(Boolean)} onClick={handleSaveImports} className="bg-emerald-600 hover:bg-emerald-700">
-                                    <CheckCircle2 className="w-4 h-4 mr-2" /> Importar Seleccionados
+                                    <CheckCircle2 className="w-4 h-4 mr-2" /> {selectedAdjustments>0?"Importar y registrar ajustes":"Importar Seleccionados"}
                                 </Button>
                             </div>
                         </div>
