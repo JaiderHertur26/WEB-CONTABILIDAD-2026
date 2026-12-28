@@ -4697,6 +4697,7 @@ const BankReconciliationDialog = ({ open, onOpenChange, transactions, saveTransa
     const [parsedRows, setParsedRows] = useState([]);
     const [selectedBank, setSelectedBank] = useState('');
     const [statementTarget, setStatementTarget] = useState(null);
+    const [pendingStatement, setPendingStatement] = useState(null);
     const [statementInfo, setStatementInfo] = useState(null);
     const [readingStatement, setReadingStatement] = useState(false);
     const [rowMappings, setRowMappings] = useState({});
@@ -4710,6 +4711,7 @@ const BankReconciliationDialog = ({ open, onOpenChange, transactions, saveTransa
             setParsedRows([]);
             setSelectedBank('');
             setStatementTarget(null);
+            setPendingStatement(null);
             setStatementInfo(null);
             setRowMappings({});
             setSelectedRows({});
@@ -4750,6 +4752,7 @@ const BankReconciliationDialog = ({ open, onOpenChange, transactions, saveTransa
         setReadingStatement(true);
         setStatementInfo(null);
         setStatementTarget(null);
+        setPendingStatement(null);
         try {
             const pdfFile = /\.pdf$/i.test(file.name) || file.type === 'application/pdf';
             if (pdfFile) {
@@ -4770,7 +4773,8 @@ const BankReconciliationDialog = ({ open, onOpenChange, transactions, saveTransa
                 const target=resolveCooperativeTarget(statement, bankAccounts || [], accounts || [], activeCompany?.doc || activeCompany?.doc_nit || activeCompany?.nit);
                 const bank=(bankAccounts || []).find(b=>String(b.id)===target.bankId);
                 setSelectedBank(target.bankId+'|'+bank.bankName);
-                processBankData(statement.rows,target,statement);
+                if(target.requiresConfirmation) setPendingStatement({statement,target});
+                else processBankData(statement.rows,target,statement);
             } else {
                 const target=selectedBankInfo();
                 if (!target) throw new Error('Selecciona la cuenta bancaria antes de cargar el Excel o CSV.');
@@ -4782,6 +4786,20 @@ const BankReconciliationDialog = ({ open, onOpenChange, transactions, saveTransa
             console.error(error);
             toast({ variant:'destructive', title:'No se pudo conciliar el extracto', description:error?.message || 'Revisa que el archivo sea Excel, CSV o el PDF original de la cooperativa.' });
         } finally { setReadingStatement(false); }
+    };
+
+    const confirmStatementAccount = () => {
+        if (!pendingStatement) return;
+        const {statement,target}=pendingStatement;
+        // Revalidate the binding before comparing any accounting entries.
+        const current = resolveCooperativeTarget(statement,bankAccounts||[],accounts||[],activeCompany?.doc||activeCompany?.doc_nit||activeCompany?.nit);
+        if (current.bankId!==target.bankId || current.code!==target.code || current.configuredNumber!==target.configuredNumber) {
+            setPendingStatement(null);
+            toast({variant:'destructive', title:'La cuenta cambió', description:'Carga de nuevo el extracto para verificar su vinculación.'});
+            return;
+        }
+        setPendingStatement(null);
+        processBankData(statement.rows,{...current,requiresConfirmation:false},statement);
     };
 
     const processBankData = (data, target, statement) => {
@@ -4958,7 +4976,7 @@ const BankReconciliationDialog = ({ open, onOpenChange, transactions, saveTransa
                     </DialogTitle>
                 </DialogHeader>
 
-                {step === 1 && (
+                {step === 1 && !pendingStatement && (
                     <div className="flex flex-col items-center justify-center p-10 border-2 border-dashed border-slate-300 rounded-xl bg-slate-50 mt-4">
                         <Upload className="w-12 h-12 text-emerald-500 mb-4" />
                         <h3 className="text-lg font-bold text-slate-800 mb-2">Conciliar extracto bancario</h3>
@@ -4984,6 +5002,24 @@ const BankReconciliationDialog = ({ open, onOpenChange, transactions, saveTransa
                     </div>
                 )}
 
+                {step === 1 && pendingStatement && (
+                    <div className="border border-amber-300 bg-amber-50 rounded-lg p-4 text-sm text-slate-800">
+                        <p className="font-semibold text-amber-900">Confirma la cuenta de ahorros</p>
+                        <p className="mt-1">El extracto pertenece al titular correcto y HERTUR encontró una única cuenta de ahorros de la cooperativa, pero su número registrado es diferente.</p>
+                        <dl className="mt-2 grid grid-cols-2 gap-2 text-xs">
+                            <dt>Cuenta del PDF</dt><dd className="font-semibold">{pendingStatement.target.statementNumber}</dd>
+                            <dt>Cuenta en HERTUR</dt><dd className="font-semibold">{pendingStatement.target.configuredNumber || 'Sin número registrado'}</dd>
+                            <dt>Entidad y PUC</dt><dd className="font-semibold">{pendingStatement.target.label} ({pendingStatement.target.code})</dd>
+                        </dl>
+                        <p className="mt-2 text-xs">Confirma únicamente si ambos números corresponden al mismo producto. Si no es así, corrige Cuentas Bancarias. No se modificará ningún dato de la cuenta.</p>
+                        <div className="mt-3 flex flex-wrap justify-end gap-2">
+                            <Button variant="outline" onClick={()=>setPendingStatement(null)}>Cancelar</Button>
+                            <Button className="bg-emerald-600 hover:bg-emerald-700" onClick={()=>{
+                                try { confirmStatementAccount(); } catch(error) { setPendingStatement(null); toast({variant:'destructive',title:'No se pudo confirmar la cuenta',description:error?.message}); }
+                            }}>Usar esta cuenta de ahorros</Button>
+                        </div>
+                    </div>
+                )}
                 {step === 1 && statementInfo && <div className="p-3 rounded-lg bg-emerald-50 text-sm text-slate-700"><strong>{statementInfo.targetLabel}</strong><p>{statementInfo.movementCount} movimientos verificados. {statementInfo.excluded} anteriores o iguales al corte de apertura. Saldo final: {statementInfo.closing.toLocaleString("es-CO",{style:"currency",currency:"COP"})}.</p>{statementInfo.openingMismatch&&<p className="text-amber-800">Revise el saldo inicial configurado: no coincide con el PDF al corte.</p>}</div>}
                 {step === 2 && (
                     <div className="flex flex-col flex-1 overflow-hidden mt-2">

@@ -107,9 +107,18 @@ export const resolveCooperativeTarget = (statement, bankAccounts=[], accounts=[]
   const uniqueBank = b => bankAccounts.filter(a=>String(a.accountingCode||'')===String(b.accountingCode||'')).length===1;
   if (statement.kind==='VIST') {
     const found=eligible.filter(b=>digits(b.accountNumber)===statement.accountNumber);
-    if (found.length!==1 || !uniqueBank(found[0])) fail('no se encontro una cuenta de ahorros unica con el numero '+statement.accountNumber+'. Revise Cuentas Bancarias.');
-    const b=found[0];
-    return { key:String(b.id), bankId:String(b.id), code:String(b.accountingCode), name:b.accountingConcept||b.bankName, label:b.bankName+' - Ahorros a la vista', cutoff:dateKey(String(b.date||'').slice(0,10)), kind:'VIST' };
+    // An exact number always takes precedence. If the registered number is
+    // different, a verified holder and a single eligible account may be
+    // proposed, but only explicit user confirmation can authorize reconciliation.
+    const exact=found.length===1 && uniqueBank(found[0]);
+    const fallback=found.length===0 && !!doc && eligible.length===1 && uniqueBank(eligible[0]);
+    if (!exact && !fallback) fail('no se encontro una cuenta de ahorros inequivoca. Revise el numero del extracto y las Cuentas Bancarias.');
+    const b=exact?found[0]:eligible[0];
+    return { key:String(b.id), bankId:String(b.id), code:String(b.accountingCode),
+      name:b.accountingConcept||b.bankName, label:b.bankName+' - Ahorros a la vista',
+      cutoff:dateKey(String(b.date||'').slice(0,10)), kind:'VIST',
+      requiresConfirmation:!exact, configuredNumber:String(b.accountNumber||''),
+      statementNumber:statement.accountNumber };
   }
   if (statement.kind==='APOR') {
     const investment=accounts.filter(a=>String(a.number)==='12950501');

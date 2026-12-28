@@ -13,6 +13,12 @@ for (const path of process.argv.slice(2)) {
     const s=parseCooperativePdfPages(pages);
     const configured={...bank,accountNumber:s.kind==="VIST"?s.accountNumber:"0000"};
     const actual=resolveCooperativeTarget(s,[configured],accounts,s.associateNumber);
+    if (s.kind==='VIST') {
+      const fallback=resolveCooperativeTarget(s,[{...configured,accountNumber:'99999999999999'}],accounts,s.associateNumber);
+      assert.equal(fallback.requiresConfirmation,true);
+      assert.equal(fallback.bankId,actual.bankId);
+      assert.equal(fallback.code,actual.code);
+    }
     const rows=parseBankStatementRows(s.rows,actual.key);
     assert.equal(rows.length,s.movementCount);
     assert.equal(rows.reduce((a,r)=>a+Math.round(r.amount*100)*(r.type==='income'?1:-1),0),Math.round((s.closing-s.opening)*100));
@@ -49,7 +55,15 @@ const synthetic=parseCooperativePdfPages([sample]);
 assert.equal(synthetic.closing,120);
 assert.deepEqual(parseBankStatementRows(synthetic.rows,'sample').map(r=>r.type),['income','expense']);
 assert.equal(resolveCooperativeTarget(synthetic,[{...bank,accountNumber:'1234'}],accounts,'123456789-0').kind,'VIST');
-assert.throws(()=>resolveCooperativeTarget(synthetic,[{...bank,accountNumber:'9999'}],accounts,'123456789'));
+const unmatchedNumber=resolveCooperativeTarget(synthetic,[{...bank,accountNumber:'9999'}],accounts,'123456789');
+assert.equal(unmatchedNumber.kind,'VIST');
+assert.equal(unmatchedNumber.requiresConfirmation,true);
+assert.equal(unmatchedNumber.configuredNumber,'9999');
+assert.equal(unmatchedNumber.statementNumber,'1234');
+assert.equal(resolveCooperativeTarget(synthetic,[{...bank,accountNumber:'1234'}],accounts,'123456789').requiresConfirmation,false);
+assert.throws(()=>resolveCooperativeTarget(synthetic,[{...bank,accountNumber:'9999'}],accounts,''));
+assert.throws(()=>resolveCooperativeTarget(synthetic,[{...bank,accountNumber:'9999'}],accounts,'999999999'));
+assert.throws(()=>resolveCooperativeTarget(synthetic,[{...bank,accountNumber:'9999'},{...bank,id:'other',accountingCode:'11200503',accountNumber:'9998'}],accounts,'123456789'));
 assert.throws(()=>parseCooperativePdfPages([sample.filter((_,i)=>i!==12)]));
 const aportes=sample.map(l=>({...l,text:l.text.replace('INFORME EXTRACTO DE AHORROS','INFORME EXTRACTO DE APORTES').replace('LINEA: VIST AHORROS A LA VISTA','LINEA: APOR APORTES ORDINARIOS PAGADOS').replace('CUENTA: 1234','CUENTA: 123456789')}));
 const syntheticApor=parseCooperativePdfPages([aportes]);
