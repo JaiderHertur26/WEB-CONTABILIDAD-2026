@@ -27,7 +27,7 @@ import html2canvas from 'html2canvas';
 import { jsPDF } from 'jspdf';
 import { isNativeApp, shareBase64File } from '@/lib/nativeFiles';
 import { createPrintTarget } from '@/lib/nativePrint';
-import { cleanBankNumber, parseBankDate, buildReconciliationFingerprint } from '@/lib/bankReconciliation';
+import { parseBankStatementRows } from '@/lib/bankReconciliation';
 import { getCompanyScopeIds } from '@/lib/companyHierarchy';
 import { resolveAccountForTransaction } from '@/lib/accountScope';
 import TransactionsProfessionalHeader from '@/components/transactions/TransactionsProfessionalHeader';
@@ -4739,9 +4739,6 @@ const BankReconciliationDialog = ({ open, onOpenChange, transactions, saveTransa
         return null;
     };
 
-    const reconciliationFingerprint = row =>
-        buildReconciliationFingerprint(selectedBankInfo().id, row);
-
     const handleFileUpload = (e) => {
         const file = e.target.files[0];
         if (!file) return;
@@ -4758,7 +4755,7 @@ const BankReconciliationDialog = ({ open, onOpenChange, transactions, saveTransa
                 const wb = XLSX.read(bstr, { type: 'binary', cellDates: true });
                 const wsname = wb.SheetNames[0];
                 const ws = wb.Sheets[wsname];
-                const data = XLSX.utils.sheet_to_json(ws, { raw: true, defval: null });
+                const data = XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: null });
                 processBankData(data);
             } catch (error) {
                 console.error(error);
@@ -4771,67 +4768,32 @@ const BankReconciliationDialog = ({ open, onOpenChange, transactions, saveTransa
     };
 
     const processBankData = (data) => {
+        const bankRows = parseBankStatementRows(data, selectedBankInfo().id);
         const missingTransactions = [];
         const matchedTransactionIds = new Set();
-        const seenFingerprints = new Set();
+        const exactFingerprints = new Set();
 
-        data.forEach((row, index) => {
-            const dateStr = row['Fecha'] ?? row['Date'] ?? row['FECHA'] ?? row['fecha'] ?? row['Fecha Movimiento'] ?? row['Fecha de Movimiento'] ?? row['FECHA MOVIMIENTO'] ?? '';
-            const desc = String(row['Clase de Movimiento'] ?? row['Concepto'] ?? row['Descripción'] ?? row['Descripcion'] ?? row['Detalle'] ?? row['Referencia'] ?? row['Movimiento'] ?? 'Movimiento Importado');
-
-            const amountIn = cleanBankNumber(row['Consignacion'] ?? row['Consignación'] ?? row['Consignaciones'] ?? row['Abono'] ?? row['Abonos'] ?? row['Ingreso'] ?? row['Ingresos'] ?? row['Crédito'] ?? row['Credito'] ?? row['Créditos'] ?? row['Creditos']);
-            const amountOut = cleanBankNumber(row['Retiro'] ?? row['Retiros'] ?? row['Cargo'] ?? row['Cargos'] ?? row['Egreso'] ?? row['Egresos'] ?? row['Débito'] ?? row['Debito'] ?? row['Débitos'] ?? row['Debitos']);
-            const rawAmount = cleanBankNumber(row['Monto'] ?? row['Valor'] ?? row['Importe'] ?? row['Amount']);
-            const typeHint = String(row['Tipo'] ?? row['Naturaleza'] ?? row['Tipo Movimiento'] ?? row['Tipo de Movimiento'] ?? '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-
-            let finalAmount = 0;
-            let type = 'income';
-
-            if (amountIn !== 0) { finalAmount = Math.abs(amountIn); type = 'income'; }
-            else if (amountOut !== 0) { finalAmount = Math.abs(amountOut); type = 'expense'; }
-            else if (rawAmount !== 0) {
-                finalAmount = Math.abs(rawAmount);
-                if (typeHint.includes('debito') || typeHint.includes('cargo') || typeHint.includes('retiro') || typeHint.includes('egreso')) {
-                    type = 'expense';
-                } else if (typeHint.includes('credito') || typeHint.includes('abono') || typeHint.includes('consign') || typeHint.includes('ingreso')) {
-                    type = 'income';
-                } else {
-                    type = rawAmount > 0 ? 'income' : 'expense';
-                }
-            }
-
-            if (finalAmount === 0 || !dateStr) return;
-
-            const parsedDate = parseBankDate(dateStr);
-            if (!parsedDate || !isValid(parsedDate)) return;
-
-            const finalDateStr = format(parsedDate, 'yyyy-MM-dd');
-            const candidate = {
-                id: `import-${index}`,
-                date: finalDateStr,
-                description: desc.substring(0, 100),
-                amount: finalAmount,
-                type,
-                originalRow: row
-            };
-            candidate.fingerprint = reconciliationFingerprint(candidate);
-            if (seenFingerprints.has(candidate.fingerprint)) return;
-            seenFingerprints.add(candidate.fingerprint);
-
+        // Reserve exact reconciliation matches first, so a similar earlier row
+        // cannot consume a transaction already linked to a different bank row.
+        bankRows.forEach(candidate => {
             const exactImported = (transactions || []).find(t =>
-                t.bankReconciliationFingerprint &&
+                !matchedTransactionIds.has(t.id) &&
                 t.bankReconciliationFingerprint === candidate.fingerprint
             );
             if (exactImported) {
                 matchedTransactionIds.add(exactImported.id);
-                return;
+                exactFingerprints.add(candidate.fingerprint);
             }
+        });
 
+        bankRows.forEach(candidate => {
+            if (exactFingerprints.has(candidate.fingerprint)) return;
+            const parsedDate = parseAccountingDate(candidate.date);
             const matched = (transactions || []).find(t => {
                 if (matchedTransactionIds.has(t.id)) return false;
-                if (transactionBankDirection(t) !== type) return false;
+                if (transactionBankDirection(t) !== candidate.type) return false;
                 const dbAmount = parseFloat(t.amount);
-                if (Math.abs(dbAmount - finalAmount) >= 0.005) return false;
+                if (!Number.isFinite(dbAmount) || Math.abs(dbAmount - candidate.amount) >= 0.005) return false;
                 const tDate = parseAccountingDate(t.date);
                 return differenceInDays(parsedDate, tDate) === 0;
             });
@@ -4840,7 +4802,7 @@ const BankReconciliationDialog = ({ open, onOpenChange, transactions, saveTransa
             else missingTransactions.push(candidate);
         });
 
-        if (seenFingerprints.size === 0) {
+        if (bankRows.length === 0) {
             toast({ variant: 'destructive', title: 'Extracto sin movimientos reconocibles', description: 'Verifica los encabezados, fechas y valores del archivo.' });
             return;
         }

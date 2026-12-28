@@ -43,15 +43,15 @@ export const parseBankDate = value => {
   const text = String(value).trim().split(' ')[0];
 
   const iso = text.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/);
-  if (iso) return new Date(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3]));
+  if (iso) return validCalendarDate(Number(iso[1]), Number(iso[2]), Number(iso[3]));
 
   const local = text.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/);
-  if (local) return new Date(Number(local[3]), Number(local[2]) - 1, Number(local[1]));
+  if (local) return validCalendarDate(Number(local[3]), Number(local[2]), Number(local[1]));
 
   const localShort = text.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{2})$/);
   if (localShort) {
     const yy = Number(localShort[3]);
-    return new Date(yy >= 70 ? 1900 + yy : 2000 + yy, Number(localShort[2]) - 1, Number(localShort[1]));
+    return validCalendarDate(yy >= 70 ? 1900 + yy : 2000 + yy, Number(localShort[2]), Number(localShort[1]));
   }
 
   const parsed = new Date(text);
@@ -66,3 +66,102 @@ export const buildReconciliationFingerprint = (bankId, row) =>
     Number(row?.amount || 0).toFixed(2),
     String(row?.description || '').trim().toLowerCase().replace(/\s+/g, ' '),
   ].join('|');
+
+const normalizeBankHeader = value => String(value ?? '').trim().toLowerCase()
+  .normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ');
+
+const bankColumns = {
+  date: ['fecha', 'date', 'fecha movimiento', 'fecha de movimiento'],
+  description: ['clase de movimiento', 'concepto', 'descripcion', 'detalle', 'referencia', 'movimiento'],
+  income: ['consignacion', 'consignaciones', 'abono', 'abonos', 'ingreso', 'ingresos', 'credito', 'creditos'],
+  expense: ['retiro', 'retiros', 'cargo', 'cargos', 'egreso', 'egresos', 'debito', 'debitos'],
+  amount: ['monto', 'valor', 'importe', 'amount'],
+  type: ['tipo', 'naturaleza', 'tipo movimiento', 'tipo de movimiento'],
+};
+
+const validCalendarDate = (year, month, day) => {
+  const date = new Date(year, month - 1, day);
+  return date.getFullYear() === year && date.getMonth() === month - 1 && date.getDate() === day ? date : null;
+};
+
+const resolveStatementDate = (value, period) => {
+  if (!value) return null;
+  const text = typeof value === 'string' ? value.trim() : '';
+  const partial = text.match(/^(\d{1,2})[-/](\d{1,2})$/);
+  if (!partial) return parseBankDate(value);
+  if (!period) return null;
+  const day = Number(partial[1]), month = Number(partial[2]);
+  const candidates = [];
+  for (let year = period.from.getFullYear(); year <= period.to.getFullYear(); year++) {
+    const date = validCalendarDate(year, month, day);
+    if (date && date >= period.from && date <= period.to) candidates.push(date);
+  }
+  return candidates.length === 1 ? candidates[0] : null;
+};
+
+const readStatementPeriod = rows => {
+  for (let i = 0; i < rows.length - 1; i++) {
+    const names = rows[i].map(normalizeBankHeader);
+    const fromIndex = names.indexOf('desde'), toIndex = names.indexOf('hasta');
+    if (fromIndex < 0 || toIndex < 0) continue;
+    const fromValue = rows[i + 1][fromIndex], toValue = rows[i + 1][toIndex];
+    // Only a complete date may establish the year for a statement.
+    if ([fromValue, toValue].some(v => typeof v === 'string' && /^\s*\d{1,2}[-/]\d{1,2}\s*$/.test(v))) continue;
+    const from = parseBankDate(fromValue), to = parseBankDate(toValue);
+    if (from && to && from <= to && to.getFullYear() - from.getFullYear() <= 1) return { from, to };
+  }
+  return null;
+};
+
+// A bank statement may contain customer details and balance summaries before its table.
+export const parseBankStatementRows = (rows, bankId) => {
+  if (!Array.isArray(rows)) return [];
+  const headers = rows.map(row => row.map(normalizeBankHeader));
+  const headerIndex = headers.findIndex(row =>
+    bankColumns.date.some(name => row.includes(name)) &&
+    [...bankColumns.income, ...bankColumns.expense, ...bankColumns.amount].some(name => row.includes(name))
+  );
+  if (headerIndex < 0) return [];
+  const header = headers[headerIndex];
+  const period = readStatementPeriod(rows.slice(0, headerIndex));
+  const columns = Object.fromEntries(Object.entries(bankColumns).map(([key, aliases]) =>
+    [key, aliases.map(alias => header.indexOf(alias)).filter(index => index >= 0)]
+  ));
+  const value = (row, key) => columns[key].map(index => row[index]).find(v => v != null && String(v).trim() !== '');
+  const candidates = [];
+  const occurrences = new Map();
+  for (let index = headerIndex + 1; index < rows.length; index++) {
+    const row = rows[index];
+    const parsedDate = resolveStatementDate(value(row, 'date'), period);
+    if (!parsedDate || !isValid(parsedDate)) continue;
+    const amountIn = cleanBankNumber(value(row, 'income'));
+    const amountOut = cleanBankNumber(value(row, 'expense'));
+    const rawAmount = cleanBankNumber(value(row, 'amount'));
+    const typeHint = normalizeBankHeader(value(row, 'type'));
+    let amount = 0, type = 'income';
+    if (amountIn !== 0) { amount = Math.abs(amountIn); }
+    else if (amountOut !== 0) { amount = Math.abs(amountOut); type = 'expense'; }
+    else if (rawAmount !== 0) {
+      amount = Math.abs(rawAmount);
+      if (/debito|cargo|retiro|egreso/.test(typeHint)) type = 'expense';
+      else if (/credito|abono|consign|ingreso/.test(typeHint)) type = 'income';
+      else type = rawAmount > 0 ? 'income' : 'expense';
+    }
+    if (!amount) continue;
+    const date = [parsedDate.getFullYear(), String(parsedDate.getMonth() + 1).padStart(2, '0'), String(parsedDate.getDate()).padStart(2, '0')].join('-');
+    const candidate = {
+      id: `import-${index}`, date,
+      description: String(value(row, 'description') ?? 'Movimiento Importado').substring(0, 100),
+      amount, type,
+      originalRow: Object.fromEntries(rows[headerIndex].map((name, i) => [name, row[i]]).filter(([name]) => name)),
+    };
+    // Preserve distinct transactions with identical dates, amounts and descriptions.
+    // The first occurrence retains the old fingerprint for previously reconciled data.
+    const base = buildReconciliationFingerprint(bankId, candidate);
+    const occurrence = (occurrences.get(base) || 0) + 1;
+    occurrences.set(base, occurrence);
+    candidate.fingerprint = occurrence === 1 ? base : `${base}|occurrence:${occurrence}`;
+    candidates.push(candidate);
+  }
+  return candidates;
+};
